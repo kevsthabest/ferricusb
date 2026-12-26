@@ -3,7 +3,12 @@
 Verifies every LE header field, object boundary, entry point, and fixup record."""
 import struct, sys
 
-in_pe, out_vxd, mod_name = sys.argv[1], sys.argv[2], sys.argv[3].encode('ascii')
+args = sys.argv[1:]
+is_static = False
+if '--static' in args:
+    is_static = True
+    args.remove('--static')
+in_pe, out_vxd, mod_name = args[0], args[1], args[2].encode('ascii')
 assert len(mod_name) == 8
 
 b = open(in_pe, 'rb').read()
@@ -53,7 +58,7 @@ if reloc_sec and reloc_sz:
                 assert 0 <= off_in_flat + 4 <= len(raw), f"reloc OOB 0x{off_in_flat:x}"
                 val = struct.unpack_from('<I', raw, off_in_flat)[0]
                 target_off = val - base_va
-                assert 0 <= target_off < vsize, f"target OOB 0x{target_off:x}"
+                assert 0 <= target_off <= vsize, f"target OOB 0x{target_off:x}"
                 # Store relative offset in data page (LE loader adds object 1 base)
                 struct.pack_into('<I', raw, off_in_flat, target_off)
                 relocs.append((off_in_flat, target_off))
@@ -118,13 +123,14 @@ hdr_end = le_start + imp_proc_off + 1
 datapg = (hdr_end + 511) & ~511
 
 # Assemble 196-byte (0xC4) LE Header
+mflags = 0x00008020 if is_static else 0x00038000
 le = bytearray(0xC4)
 le[0:2] = b'LE'
 struct.pack_into('<HHIIIIIIIII', le, 8,
                  2,          # cpu_type = 386
                  4,          # os_type = Windows 386 VxD
                  0,          # module_version
-                 0x00038000, # module_flags = DYNAMIC VxD
+                 mflags,     # module_flags: static vs dynamic VxD
                  npages,     # module_pages
                  0, 0,       # eip_obj, eip
                  0, 0,       # esp_obj, esp

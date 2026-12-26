@@ -176,6 +176,21 @@ int main(void) {
   for (u32 i = 0; i < 1024; i++) assert(out.buf[i] == 'X');
   for (u32 i = 1024; i < 1200; i++) assert(out.buf[i] == 'Y');
 
+  /* Random-access reads (exfat_read_range): fragmented & contiguous cross-cluster */
+  u8 rng[32];
+  int got = exfat_read_range(&vol, &e, 1020, 10, rng, bounce);
+  assert(got == 10);
+  for (int i = 0; i < 4; i++) assert(rng[i] == 'X');
+  for (int i = 4; i < 10; i++) assert(rng[i] == 'Y');
+  assert(exfat_read_range(&vol, &e, 1196, 16, rng, bounce) == 4);
+  assert(exfat_read_range(&vol, &e, 1200, 8, rng, bounce) == 0);
+
+  assert(exfat_resolve_path(&vol, "/longfilename_contiguous_test.bin", &e) == 1);
+  got = exfat_read_range(&vol, &e, 1020, 10, rng, bounce);
+  assert(got == 10);
+  for (int i = 0; i < 4; i++) assert(rng[i] == 'A');
+  for (int i = 4; i < 10; i++) assert(rng[i] == 'B');
+
   /* Non-existent path must fail cleanly */
   assert(exfat_resolve_path(&vol, "\\DOCS\\NOPE.TXT", &e) == 0);
 

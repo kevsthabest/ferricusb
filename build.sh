@@ -20,6 +20,17 @@ i686-w64-mingw32-gcc -nostdlib -shared -T ferricpd.ld \
   ferricpd_entry.o ferricpd.o -o ferricpd.pe
 python3 pe2vxd.py ferricpd.pe FERRICUS.PDR FERRICPD
 
+# 2b. Build FERRICFS.VXD (Win98 SE static IFSMGR RO FSD for NTFS + exFAT)
+i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra -Wno-unused-function \
+  -fno-stack-protector -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
+  -nostdlib -c ferricfs_entry.S -o ferricfs_entry.o
+i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra -Wno-unused-function \
+  -fno-stack-protector -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
+  -nostdlib -c ferricfs.c -o ferricfs.o
+i686-w64-mingw32-ld -T ferricfs.ld --image-base 0x10000 --dynamicbase --nxcompat \
+  -e _ferricfs_control ferricfs_entry.o ferricfs.o -o ferricfs.pe
+python3 pe2vxd.py --static ferricfs.pe FERRICFS.VXD FERRICFS
+
 # 3. Build USBTEST.EXE and FEXFAT.EXE (Win98 console tools, 0 MSVCRT, OS/Subsys 4.0)
 i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra \
   -fno-stack-protector -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \

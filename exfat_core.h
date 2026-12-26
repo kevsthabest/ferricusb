@@ -27,6 +27,7 @@ typedef struct {
   u32 volumeSerial;
   u32 sectorsPerCluster;
   u32 bytesPerCluster;
+  u32 clusterShift;
   u64 volumeSectors;
   char label[16];
   /* 1-sector FAT cache to avoid redundant USB reads during chain walks */
@@ -262,6 +263,7 @@ static int exfat_mount(ExfatVol *v, ExfatReadFn readFn, void *ctx,
   v->volumeSerial = ef_le32(vbr + 0x64);
   v->sectorsPerCluster = 1u << spcShift;
   v->bytesPerCluster = v->sectorsPerCluster * 512u;
+  v->clusterShift = (u32)bpsShift + (u32)spcShift;
 
   if (v->clusterCount == 0 || v->rootCluster < 2u ||
       v->rootCluster >= v->clusterCount + 2u)
@@ -386,6 +388,85 @@ static int exfat_read_file(ExfatVol *v, const ExfatEntry *e, u8 *chunkBuf,
     }
   }
   return 1;
+}
+
+/* Random-access read of up to `len` bytes at `offset` into `out`.
+ * Caller provides a 4096-byte `workBuf` for sector bounce.
+ * Returns bytes read (>= 0, 0 at/past EOF), or -1 on I/O or format error. */
+static int exfat_read_range(ExfatVol *v, const ExfatEntry *e, u64 offset,
+                            u32 len, u8 *out, u8 *workBuf) {
+  if (!e || e->isDir || !workBuf)
+    return -1;
+  if (len == 0 || offset >= e->dataLength)
+    return 0;
+  if (e->firstCluster < 2u || e->firstCluster >= v->clusterCount + 2u)
+    return -1;
+
+  if ((u64)len > e->dataLength - offset)
+    len = (u32)(e->dataLength - offset);
+
+  u64 clusSkip = offset >> v->clusterShift;
+  u32 offInClus = (u32)(offset & (v->bytesPerCluster - 1u));
+  u32 clus = e->firstCluster;
+
+  if (e->noFatChain) {
+    if (clusSkip >= (u64)v->clusterCount ||
+        clus + (u32)clusSkip >= v->clusterCount + 2u)
+      return -1;
+    clus += (u32)clusSkip;
+  } else {
+    for (u64 s = 0; s < clusSkip; s++) {
+      u32 nextC = 0;
+      if (!exfat_next_cluster(v, clus, 0, &nextC))
+        return -1;
+      clus = nextC;
+    }
+  }
+
+  u32 done = 0;
+  while (done < len) {
+    u32 availInClus = v->bytesPerCluster - offInClus;
+    u32 todo = len - done;
+    if (todo > availInClus)
+      todo = availInClus;
+
+    u32 baseLba = exfat_cluster_lba(v, clus);
+    while (todo > 0) {
+      u32 secInClus = offInClus >> 9;
+      u32 offInSec = offInClus & 511u;
+      if (offInSec != 0 || todo < 512u) {
+        if (!v->readSectors(v->ctx, baseLba + secInClus, 1, workBuf))
+          return -1;
+        u32 take = 512u - offInSec;
+        if (take > todo)
+          take = todo;
+        fu_copy(out + done, workBuf + offInSec, take);
+        done += take;
+        offInClus += take;
+        todo -= take;
+      } else {
+        u32 secCnt = todo >> 9;
+        if (secCnt > FERRICUSB_MAX_SECTORS_PER_IO)
+          secCnt = FERRICUSB_MAX_SECTORS_PER_IO;
+        if (!v->readSectors(v->ctx, baseLba + secInClus, secCnt, workBuf))
+          return -1;
+        u32 take = secCnt * 512u;
+        fu_copy(out + done, workBuf, take);
+        done += take;
+        offInClus += take;
+        todo -= take;
+      }
+    }
+
+    if (done < len) {
+      u32 nextC = 0;
+      if (!exfat_next_cluster(v, clus, e->noFatChain, &nextC))
+        return -1;
+      clus = nextC;
+      offInClus = 0;
+    }
+  }
+  return (int)done;
 }
 
 #endif /* FERRIC_EXFAT_CORE_H */

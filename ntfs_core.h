@@ -414,7 +414,7 @@ static int ntfs_walk_dir(const NtfsVol *v, u64 dirMft, u8 *workBuf,
     u16 runOff = nt_le16(ia + 32);
     u64 allocSize = nt_le64(ia + 48); /* DataSize */
     if (runOff < alen && allocSize > 0) {
-      NtfsRun runs[NTFS_MAX_RUNS];
+      static NtfsRun runs[NTFS_MAX_RUNS];
       int rc = ntfs_parse_runs(ia + runOff, alen - runOff, runs, NTFS_MAX_RUNS);
       u64 numBlocks = allocSize >> v->indexBlockShift;
       for (u64 b = 0; b < numBlocks; b++) {
@@ -582,6 +582,110 @@ static int ntfs_read_file(const NtfsVol *v, const NtfsEntry *e, u8 *chunkBuf,
     (void)runBytes;
   }
   return rem == 0;
+}
+
+/* Random-access read of up to `len` bytes at `offset` into `out`.
+ * Caller provides a 4096-byte `workBuf` (for MFT record + sector bounce).
+ * Returns bytes read (>= 0, 0 at/past EOF), or -1 on I/O or format error. */
+static int ntfs_read_range(const NtfsVol *v, const NtfsEntry *e, u64 offset,
+                           u32 len, u8 *out, u8 *workBuf) {
+  if (!e || e->isDir || !workBuf)
+    return -1;
+  if (len == 0)
+    return 0;
+  if (!ntfs_read_mft_record(v, e->mftRef, workBuf))
+    return -1;
+  const u8 *da = ntfs_find_attr(workBuf, v->mftRecSize, 0x80, 1);
+  if (!da)
+    return -1;
+
+  u16 attrFlags = nt_le16(da + 12);
+  if (attrFlags & 0x4001u)
+    return -1;
+
+  if (da[8] == 0) { /* Resident $DATA */
+    u32 vlen = nt_le32(da + 16);
+    u16 voff = nt_le16(da + 20);
+    if (voff + vlen > nt_le32(da + 4))
+      return -1;
+    if (offset >= (u64)vlen)
+      return 0;
+    u32 avail = vlen - (u32)offset;
+    if (len > avail)
+      len = avail;
+    fu_copy(out, da + voff + (u32)offset, len);
+    return (int)len;
+  }
+
+  /* Non-resident $DATA */
+  u32 alen = nt_le32(da + 4);
+  u16 runOff = nt_le16(da + 32);
+  u64 dataSize = nt_le64(da + 48);
+  if (runOff >= alen)
+    return -1;
+  if (offset >= dataSize)
+    return 0;
+  if ((u64)len > dataSize - offset)
+    len = (u32)(dataSize - offset);
+
+  static NtfsRun runs[NTFS_MAX_RUNS];
+  int rc = ntfs_parse_runs(da + runOff, alen - runOff, runs, NTFS_MAX_RUNS);
+  if (rc <= 0)
+    return -1;
+
+  u32 done = 0;
+  while (done < len) {
+    u64 pos = offset + (u64)done;
+    u64 vcn = pos >> v->clusterShift;
+    u32 offInClus = (u32)(pos & (v->bytesPerCluster - 1u));
+    int found = -1;
+    for (int i = 0; i < rc; i++) {
+      if (vcn >= runs[i].vcnStart && vcn < runs[i].vcnStart + runs[i].length) {
+        found = i;
+        break;
+      }
+    }
+    if (found < 0)
+      return -1;
+
+    u32 availInClus = v->bytesPerCluster - offInClus;
+    u32 todo = len - done;
+    if (todo > availInClus)
+      todo = availInClus;
+
+    if (runs[found].isSparse) {
+      fu_zero(out + done, todo);
+      done += todo;
+      continue;
+    }
+
+    u32 secInClus = offInClus >> 9;
+    u32 offInSec = offInClus & 511u;
+    u64 lba64 = (u64)v->partLba +
+                (runs[found].lcnStart + (vcn - runs[found].vcnStart)) *
+                    v->sectorsPerCluster +
+                secInClus;
+
+    if (offInSec != 0 || todo < 512u) {
+      if (!v->readSectors(v->ctx, (u32)lba64, 1, workBuf))
+        return -1;
+      u32 take = 512u - offInSec;
+      if (take > todo)
+        take = todo;
+      fu_copy(out + done, workBuf + offInSec, take);
+      done += take;
+    } else {
+      u32 secCnt = todo >> 9;
+      if (secCnt > FERRICUSB_MAX_SECTORS_PER_IO)
+        secCnt = FERRICUSB_MAX_SECTORS_PER_IO;
+      if (!v->readSectors(v->ctx, (u32)lba64, secCnt, workBuf))
+        return -1;
+      u32 take = secCnt * 512u;
+      fu_copy(out + done, workBuf, take);
+      done += take;
+    }
+  }
+  return (int)done;
 }
 
 #endif /* FERRIC_NTFS_CORE_H */

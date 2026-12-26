@@ -61,12 +61,23 @@ jobs:
           assert struct.unpack_from('<I', raw, ddb_ref + 56)[0] == 0x44505546
           dis_pdr = subprocess.check_output(['i686-w64-mingw32-objdump', '-d', 'ferricpd.pe'], text=True)
           assert not re.findall(r'\b(cmov\w+|xmm\d+|movaps|movups|pxor|pand|por|movdqu|movdqa)\b', dis_pdr)
+
+          f = open('FERRICFS.VXD', 'rb').read()
+          fle = struct.unpack_from('<I', f, 0x3C)[0]
+          assert f[fle:fle+2] == b'LE'
+          assert struct.unpack_from('<I', f, fle + 0x10)[0] == 0x00008020
+          fdatapg = struct.unpack_from('<I', f, fle + 0x80)[0]
+          fraw = f[fdatapg:]
+          assert fraw[0x0C:0x14] == b'FERRICFS'
+          assert struct.unpack_from('<I', fraw, 0x14)[0] == 0xA0010100
+          dis_fs = subprocess.check_output(['i686-w64-mingw32-objdump', '-d', 'ferricfs.pe'], text=True)
+          assert not re.findall(r'\b(cmov\w+|xmm\d+|movaps|movups|pxor|pand|por|movdqu|movdqa)\b', dis_fs)
           print("ALL WIN98 BINARY AUDITS PASS")
           PY
 
       - name: Package FerricUSB artifact
         run: |
-          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICUS.INF USBTEST.EXE FEXFAT.EXE FNTFS.EXE README.md
+          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICFS.VXD FERRICUS.INF USBTEST.EXE FEXFAT.EXE FNTFS.EXE README.md
 
       - name: Upload FerricUSB artifact
         uses: actions/upload-artifact@v4

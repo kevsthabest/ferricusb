@@ -248,6 +248,19 @@ int main(void) {
   for (u32 i = 0; i < 4096; i++) assert(out.buf[i] == 'M');
   for (u32 i = 4096; i < 5000; i++) assert(out.buf[i] == 'N');
 
+  /* Random-access reads (ntfs_read_range): cross-cluster unaligned, EOF clamp, resident */
+  u8 rng[32];
+  int got = ntfs_read_range(&vol, &e, 4090, 16, rng, workBuf);
+  assert(got == 16);
+  for (int i = 0; i < 6; i++) assert(rng[i] == 'M');
+  for (int i = 6; i < 16; i++) assert(rng[i] == 'N');
+  assert(ntfs_read_range(&vol, &e, 4995, 20, rng, workBuf) == 5);
+  assert(ntfs_read_range(&vol, &e, 5000, 10, rng, workBuf) == 0);
+
+  assert(ntfs_resolve_path(&vol, "\\readme.txt", workBuf, &e) == 1);
+  got = ntfs_read_range(&vol, &e, 6, 10, rng, workBuf);
+  assert(got == 5 && !memcmp(rng, "NTFS!", 5));
+
   printf("ALL NTFS CORE TESTS PASS\n");
   return 0;
 }
