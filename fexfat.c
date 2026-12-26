@@ -107,6 +107,115 @@ static int writeOutChunk(void *ctx, const u8 *data, u32 len) {
   return 1;
 }
 
+static int usbReadOneDiag(HANDLE h, u32 lba, u8 sec[512], DWORD *errOut,
+                          DWORD *gotOut) {
+  FerricUsbReadReq req;
+  req.lba = lba;
+  req.count = 1;
+  *gotOut = 0;
+  *errOut = 0;
+  SetLastError(0);
+  if (!DeviceIoControl(h, IOCTL_FERRICUSB_READ_SECTORS, &req, sizeof(req),
+                       sec, 512, gotOut, 0)) {
+    *errOut = GetLastError();
+    return 0;
+  }
+  return *gotOut == 512;
+}
+
+static void printHexAscii16(const char *prefix, const u8 *b) {
+  char hex[56], asc[17];
+  static const char *hd = "0123456789ABCDEF";
+  for (int i = 0; i < 16; i++) {
+    hex[i * 3] = hd[b[i] >> 4];
+    hex[i * 3 + 1] = hd[b[i] & 15];
+    hex[i * 3 + 2] = ' ';
+    asc[i] = (b[i] >= 32 && b[i] < 127) ? (char)b[i] : '.';
+  }
+  hex[48] = 0;
+  asc[16] = 0;
+  wsprintfA(lineBuf, "%s%s |%s|\r\n", prefix, hex, asc);
+  putsOut(lineBuf);
+}
+
+static void printDriverStatus(HANDLE h) {
+  FerricUsbInfo info;
+  fu_zero(&info, sizeof(info));
+  DWORD got = 0;
+  if (DeviceIoControl(h, IOCTL_FERRICUSB_GET_INFO, 0, 0, &info, sizeof(info),
+                      &got, 0)) {
+    wsprintfA(lineBuf,
+              "  Driver: Ready=%lu LastNT=0x%08X LastURB=0x%08X Sense=%02X/%02X/%02X\r\n",
+              (unsigned long)info.ready, info.lastNtStatus, info.lastUrbStatus,
+              info.senseKey, info.asc, info.ascq);
+    putsOut(lineBuf);
+  }
+}
+
+static void runDiag(HANDLE h) {
+  static u8 mbr[512], vbr[512];
+  DWORD err = 0, got = 0;
+  putsOut("=== FEXFAT Diagnostic Dump ===\r\n");
+  int ok0 = usbReadOneDiag(h, 0, mbr, &err, &got);
+  wsprintfA(lineBuf, "LBA 0: ok=%d got=%lu err=%lu sig=%02X %02X\r\n", ok0,
+            (unsigned long)got, (unsigned long)err, ok0 ? mbr[510] : 0,
+            ok0 ? mbr[511] : 0);
+  putsOut(lineBuf);
+  if (!ok0) {
+    printDriverStatus(h);
+    return;
+  }
+  printHexAscii16("  LBA 0 [0..15]: ", mbr);
+
+  for (int p = 0; p < 4; p++) {
+    const u8 *e = mbr + 446 + p * 16;
+    u8 ptype = e[4];
+    u32 startLba = ef_le32(e + 8);
+    u32 sectors = ef_le32(e + 12);
+    if (!ptype && !startLba)
+      continue;
+    wsprintfA(lineBuf, "\r\nPart %d: type=0x%02X startLBA=%lu sectors=%lu\r\n",
+              p + 1, ptype, (unsigned long)startLba, (unsigned long)sectors);
+    putsOut(lineBuf);
+    if (!startLba)
+      continue;
+    int okv = usbReadOneDiag(h, startLba, vbr, &err, &got);
+    wsprintfA(lineBuf, "  Read LBA %lu: ok=%d got=%lu err=%lu sig=%02X %02X\r\n",
+              (unsigned long)startLba, okv, (unsigned long)got,
+              (unsigned long)err, okv ? vbr[510] : 0, okv ? vbr[511] : 0);
+    putsOut(lineBuf);
+    if (!okv) {
+      printDriverStatus(h);
+      continue;
+    }
+    printHexAscii16("  VBR [0..15]: ", vbr);
+    int isEx = ef_is_exfat_vbr(vbr);
+    wsprintfA(lineBuf, "  ef_is_exfat_vbr=%d\r\n", isEx);
+    putsOut(lineBuf);
+    if (isEx) {
+      u8 bps = vbr[0x6C], spc = vbr[0x6D];
+      u32 fatOff = ef_le32(vbr + 0x50), fatLen = ef_le32(vbr + 0x54);
+      u32 heapOff = ef_le32(vbr + 0x58), clusCnt = ef_le32(vbr + 0x5C);
+      u32 rootCl = ef_le32(vbr + 0x60);
+      wsprintfA(lineBuf,
+                "  VBR fields: bpsShift=%u spcShift=%u fatOff=%lu fatLen=%lu\r\n"
+                "              heapOff=%lu clusCnt=%lu rootClus=%lu\r\n",
+                bps, spc, (unsigned long)fatOff, (unsigned long)fatLen,
+                (unsigned long)heapOff, (unsigned long)clusCnt,
+                (unsigned long)rootCl);
+      putsOut(lineBuf);
+      if (bps != 9)
+        putsOut("  REJECT: bytesPerSectorShift != 9\r\n");
+      else if (spc > 25)
+        putsOut("  REJECT: sectorsPerClusterShift > 25\r\n");
+      else if (clusCnt == 0 || rootCl < 2 || rootCl >= clusCnt + 2)
+        putsOut("  REJECT: invalid clusterCount or rootCluster\r\n");
+      else
+        putsOut("  VBR mount checks: PASS\r\n");
+    }
+  }
+}
+
 void WINAPI start(void) {
   hOut = GetStdHandle(STD_OUTPUT_HANDLE);
   static char argv[4][260];
@@ -143,10 +252,17 @@ void WINAPI start(void) {
     ExitProcess(1);
   }
 
+  if (ef_eq_ci(cmd, "diag")) {
+    runDiag(h);
+    CloseHandle(h);
+    ExitProcess(0);
+  }
+
   u32 partLba = 0;
   if (!exfat_find_partition(usbReadSectors, h, &partLba) ||
       !exfat_mount(&g_vol, usbReadSectors, h, partLba)) {
     putsOut("FEXFAT: No exFAT volume found on USB drive.\r\n");
+    runDiag(h);
     CloseHandle(h);
     ExitProcess(1);
   }
