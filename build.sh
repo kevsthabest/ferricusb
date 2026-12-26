@@ -20,11 +20,16 @@ i686-w64-mingw32-gcc -nostdlib -shared -T ferricpd.ld \
   ferricpd_entry.o ferricpd.o -o ferricpd.pe
 python3 pe2vxd.py ferricpd.pe FERRICUS.PDR FERRICPD
 
-# 3. Build USBTEST.EXE (Win98 console validator, 0 MSVCRT, OS/Subsys 4.0)
+# 3. Build USBTEST.EXE and FEXFAT.EXE (Win98 console tools, 0 MSVCRT, OS/Subsys 4.0)
 i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra \
   -fno-stack-protector -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
   -nostdlib -Wl,--entry,_start@0 -Wl,--subsystem,console \
   -s usbtest.c -lkernel32 -luser32 -o USBTEST.EXE
+
+i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra \
+  -fno-stack-protector -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
+  -nostdlib -Wl,--entry,_start@0 -Wl,--subsystem,console \
+  -s fexfat.c -lkernel32 -luser32 -o FEXFAT.EXE
 
 # 4. Normalize PE headers (Win98 OS/Subsys 4.0, clear IMAGE_FILE_DLL on .SYS, compute PE checksum)
 python3 - <<'PY'
@@ -53,13 +58,14 @@ struct.pack_into('<H', b, opt + 70, 0)
 struct.pack_into('<I', b, opt + 64, pe_checksum(b, opt + 64))
 open('FERRICUS.SYS', 'wb').write(b)
 
-b = bytearray(open('USBTEST.EXE', 'rb').read())
-pe = struct.unpack_from('<I', b, 60)[0]
-opt = pe + 24
-assert b[opt:opt+2] == b'\x0b\x01'
-for off in (40, 48):
-    struct.pack_into('<HH', b, opt + off, 4, 0)
-struct.pack_into('<H', b, opt + 70, 0)
-struct.pack_into('<II', b, opt + 72, 262144, 4096)
-open('USBTEST.EXE', 'wb').write(b)
+for exe in ('USBTEST.EXE', 'FEXFAT.EXE'):
+    b = bytearray(open(exe, 'rb').read())
+    pe = struct.unpack_from('<I', b, 60)[0]
+    opt = pe + 24
+    assert b[opt:opt+2] == b'\x0b\x01'
+    for off in (40, 48):
+        struct.pack_into('<HH', b, opt + off, 4, 0)
+    struct.pack_into('<H', b, opt + 70, 0)
+    struct.pack_into('<II', b, opt + 72, 262144, 4096)
+    open(exe, 'wb').write(b)
 PY

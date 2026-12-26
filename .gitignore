@@ -1,7 +1,9 @@
 FERRICUS.SYS
 FERRICUS.PDR
 USBTEST.EXE
+FEXFAT.EXE
 ferricpd.pe
 *.o
 proto_test
+exfat_test
 *.zip

@@ -22,17 +22,19 @@ jobs:
       - name: Build Win98 binaries (FERRICUS.SYS, FERRICUS.PDR, USBTEST.EXE)
         run: bash build.sh
 
-      - name: Run host ASan/UBSan protocol unit tests
+      - name: Run host ASan/UBSan protocol & exFAT unit tests
         run: |
           gcc -fsanitize=address,undefined -Wall -Wextra -O1 proto_test.c -o proto_test
           ./proto_test
+          gcc -fsanitize=address,undefined -Wall -Wextra -O1 exfat_test.c -o exfat_test
+          ./exfat_test
 
       - name: Audit Win98 PE/LE headers, imports, and Pentium instructions
         run: |
           python3 - <<'PY'
           import struct, subprocess, re
 
-          for path, is_sys in (('FERRICUS.SYS', True), ('USBTEST.EXE', False)):
+          for path, is_sys in (('FERRICUS.SYS', True), ('USBTEST.EXE', False), ('FEXFAT.EXE', False)):
               b = open(path, 'rb').read()
               pe = struct.unpack_from('<I', b, 60)[0]
               opt = pe + 24
@@ -62,7 +64,7 @@ jobs:
 
       - name: Package FerricUSB artifact
         run: |
-          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICUS.INF USBTEST.EXE README.md
+          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICUS.INF USBTEST.EXE FEXFAT.EXE README.md
 
       - name: Upload FerricUSB artifact
         uses: actions/upload-artifact@v4
