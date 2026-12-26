@@ -31,6 +31,11 @@ i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra \
   -nostdlib -Wl,--entry,_start@0 -Wl,--subsystem,console \
   -s fexfat.c -lkernel32 -luser32 -o FEXFAT.EXE
 
+i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra \
+  -fno-stack-protector -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
+  -nostdlib -Wl,--entry,_start@0 -Wl,--subsystem,console \
+  -s fntfs.c -lkernel32 -luser32 -o FNTFS.EXE
+
 # 4. Normalize PE headers (Win98 OS/Subsys 4.0, clear IMAGE_FILE_DLL on .SYS, compute PE checksum)
 python3 - <<'PY'
 import struct
@@ -58,7 +63,7 @@ struct.pack_into('<H', b, opt + 70, 0)
 struct.pack_into('<I', b, opt + 64, pe_checksum(b, opt + 64))
 open('FERRICUS.SYS', 'wb').write(b)
 
-for exe in ('USBTEST.EXE', 'FEXFAT.EXE'):
+for exe in ('USBTEST.EXE', 'FEXFAT.EXE', 'FNTFS.EXE'):
     b = bytearray(open(exe, 'rb').read())
     pe = struct.unpack_from('<I', b, 60)[0]
     opt = pe + 24

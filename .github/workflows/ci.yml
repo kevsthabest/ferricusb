@@ -28,13 +28,15 @@ jobs:
           ./proto_test
           gcc -fsanitize=address,undefined -Wall -Wextra -O1 exfat_test.c -o exfat_test
           ./exfat_test
+          gcc -fsanitize=address,undefined -Wall -Wextra -O1 ntfs_test.c -o ntfs_test
+          ./ntfs_test
 
       - name: Audit Win98 PE/LE headers, imports, and Pentium instructions
         run: |
           python3 - <<'PY'
           import struct, subprocess, re
 
-          for path, is_sys in (('FERRICUS.SYS', True), ('USBTEST.EXE', False), ('FEXFAT.EXE', False)):
+          for path, is_sys in (('FERRICUS.SYS', True), ('USBTEST.EXE', False), ('FEXFAT.EXE', False), ('FNTFS.EXE', False)):
               b = open(path, 'rb').read()
               pe = struct.unpack_from('<I', b, 60)[0]
               opt = pe + 24
@@ -64,7 +66,7 @@ jobs:
 
       - name: Package FerricUSB artifact
         run: |
-          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICUS.INF USBTEST.EXE FEXFAT.EXE README.md
+          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICUS.INF USBTEST.EXE FEXFAT.EXE FNTFS.EXE README.md
 
       - name: Upload FerricUSB artifact
         uses: actions/upload-artifact@v4
