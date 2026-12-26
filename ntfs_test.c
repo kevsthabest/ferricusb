@@ -170,7 +170,7 @@ int main(void) {
   /* MFT 5 (Root Dir): $INDEX_ROOT with "readme.txt" (MFT 16) + $INDEX_ALLOCATION at cluster 10 with "big.bin" (MFT 17) */
   u8 *r5 = mft + 5 * 1024;
   init_file_rec(r5, 3);
-  u8 irBody[256];
+  u8 irBody[512];
   memset(irBody, 0, sizeof(irBody));
   put32(irBody + 16, 16); /* entOff = 16 from node header (+16) */
   u32 p = 32;
