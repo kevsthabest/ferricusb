@@ -1,0 +1,7 @@
+FERRICUS.SYS
+FERRICUS.PDR
+USBTEST.EXE
+ferricpd.pe
+*.o
+proto_test
+*.zip

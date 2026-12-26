@@ -1,0 +1,71 @@
+name: Build and Audit FerricUSB
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 i686 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-i686
+
+      - name: Build Win98 binaries (FERRICUS.SYS, FERRICUS.PDR, USBTEST.EXE)
+        run: bash build.sh
+
+      - name: Run host ASan/UBSan protocol unit tests
+        run: |
+          gcc -fsanitize=address,undefined -Wall -Wextra -O1 proto_test.c -o proto_test
+          ./proto_test
+
+      - name: Audit Win98 PE/LE headers, imports, and Pentium instructions
+        run: |
+          python3 - <<'PY'
+          import struct, subprocess, re
+
+          for path, is_sys in (('FERRICUS.SYS', True), ('USBTEST.EXE', False)):
+              b = open(path, 'rb').read()
+              pe = struct.unpack_from('<I', b, 60)[0]
+              opt = pe + 24
+              assert struct.unpack_from('<HH', b, opt + 40) == (4, 0)
+              assert struct.unpack_from('<HH', b, opt + 48) == (4, 0)
+              assert struct.unpack_from('<H', b, opt + 70)[0] == 0
+              imp = subprocess.check_output(['i686-w64-mingw32-objdump', '-p', path], text=True)
+              dlls = re.findall(r'DLL Name:\s*(\S+)', imp)
+              assert not any('msvcrt' in d.lower() for d in dlls)
+              if is_sys:
+                  assert dlls == ['ntoskrnl.exe']
+              dis = subprocess.check_output(['i686-w64-mingw32-objdump', '-d', path], text=True)
+              assert not re.findall(r'\b(cmov\w+|xmm\d+|movaps|movups|pxor|pand|por|movdqu|movdqa)\b', dis)
+
+          d = open('FERRICUS.PDR', 'rb').read()
+          le = struct.unpack_from('<I', d, 0x3C)[0]
+          assert d[le:le+2] == b'LE'
+          datapg = struct.unpack_from('<I', d, le + 0x80)[0]
+          raw = d[datapg:]
+          ddb_ref = struct.unpack_from('<I', raw, 0x2C)[0]
+          assert raw[ddb_ref:ddb_ref+8] == b'XXXXXXXX'
+          assert struct.unpack_from('<I', raw, ddb_ref + 56)[0] == 0x44505546
+          dis_pdr = subprocess.check_output(['i686-w64-mingw32-objdump', '-d', 'ferricpd.pe'], text=True)
+          assert not re.findall(r'\b(cmov\w+|xmm\d+|movaps|movups|pxor|pand|por|movdqu|movdqa)\b', dis_pdr)
+          print("ALL WIN98 BINARY AUDITS PASS")
+          PY
+
+      - name: Package FerricUSB artifact
+        run: |
+          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICUS.INF USBTEST.EXE README.md
+
+      - name: Upload FerricUSB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FerricUSB-win98
+          path: FerricUSB-ci.zip

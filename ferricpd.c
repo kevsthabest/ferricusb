@@ -1,0 +1,373 @@
+/* ferricpd.c - Minimal Win98 SE IOS Port Driver (FERRICUS.PDR) for FerricUSB.
+ * Registers one removable disk slot with IOS.VXD at boot so DISKTSD/VOLTRACK
+ * assign a native 32-bit Explorer drive letter, and bridges async READ/WRITE
+ * IOPs to FERRICUS.SYS via the Ring-0 FerricPdrBridge. */
+#include "ferricusb_proto.h"
+
+#pragma pack(push, 1)
+struct aep {
+  u16 func, result;
+  u32 ddb;
+  u8 lgn, align[3];
+};
+struct aep_init {
+  struct aep hdr;
+  u32 refdata;
+  u8 flags, max_target, max_lun;
+  u32 dcb, hdevnode, regkey;
+  u8 align;
+};
+struct aep_dcb {
+  struct aep hdr;
+  u32 dcb;
+};
+struct isp {
+  u16 func, result;
+};
+struct isp_ddb_create {
+  struct isp hdr;
+  u16 size;
+  u32 ptr;
+  u8 flags, pad;
+};
+struct isp_calldown {
+  struct isp hdr;
+  u32 dcb, req, ddb;
+  u16 expan_len;
+  u32 flags;
+  u8 lgn, pad;
+};
+struct ilb {
+  u32 service_rtn, dprintf_rtn, wait_10th_sec, internal_request;
+  u32 io_criteria_rtn, int_io_criteria_rtn;
+  u32 dvt, ios_mem_virt, enqueue_iop, dequeue_iop, rsv1, rsv2;
+  u16 flags;
+  u8 driver_numb, rsv3;
+};
+struct drp {
+  char eyecatch[8];
+  u32 lgn, aer, ilb;
+  char name[16];
+  u8 revision;
+  u32 feature_code;
+  u16 if_requirements;
+  u8 bus_type;
+  u16 reg_result;
+  u32 reference_data;
+  u8 rsv1[2];
+  u32 rsv2;
+};
+struct iosddb {
+  u32 phys_addr, next, next_init, dcb_ptr;
+  u8 number_buses, ios_flags;
+  u16 sig;
+  u32 dvt, devnode_ptr, rsv;
+};
+struct dcb {
+  u32 physical_dcb, expansion_length, ptr_cd, next_dcb, next_logical_dcb;
+  u8 drive_lttr_equiv, unit_number;
+  u16 tsd_flags;
+  u32 vrp_ptr, dmd_flags, device_flags, device_flags2, partition_start;
+  u32 track_table_ptr, bds_ptr, rsv1, rsv2;
+  u8 apparent_blk_shift, partition_type;
+  u16 sig;
+  u8 device_type;
+  u32 exclusive_vm;
+  u8 disk_bpb_flags, cassoc, sstor_host;
+  u16 user_drvlet, rsv3;
+  u32 rsv4;
+  u32 max_xfer_len;
+  u32 actual_sector_cnt[2];
+  u32 actual_blk_size, actual_head_cnt, actual_cyl_cnt, actual_spt;
+  u32 next_ddb_dcb, dev_node;
+  u8 bus_type, bus_number, queue_freeze, max_sg_elements, io_pend_count, lock_count;
+  u16 scsi_vsd_flags;
+  u8 scsi_target_id, scsi_lun, scsi_hba, max_sense_data_len;
+  u16 srb_ext_size;
+  u8 inquiry_flags[8];
+  char vendor_id[8], product_id[16], rev_level[4], port_name[8];
+  u8 current_unit;
+  u32 blocked_iop, vol_unlock_timer;
+  u8 access_timer, vol_flags, q_algo, unit_on_ctl;
+  u32 port_specific, spindown_timer;
+  u32 bdd_next;
+  u8 bdd_major, bdd_minor, bdd_subtype, bdd_int13;
+  u32 bdd_flags;
+};
+struct ior {
+  u32 next;
+  u16 func, status;
+  u32 flags, callback, start_addr[2], xfer_count, buffer_ptr;
+  u32 private_client, private_ios, private_port;
+  u32 requestor_usage[5];
+  u32 req_req_handle, req_vol_handle, sgd_lin_phys;
+  u8 num_sgds, vol_designtr;
+  u16 ios_private_1;
+  u32 rsv[2];
+};
+struct iop {
+  u32 physical, physical_dcb, original_dcb;
+  u16 timer, timer_orig;
+  u32 calldown_ptr, callback_ptr, voltrk_private, thread_handle, srb, rsv[2];
+  u32 callback_table[12];
+  u8 format_head, format_xfer_rate;
+  u16 format_track;
+  u32 format_num_sectors;
+  struct ior ior;
+};
+typedef struct {
+  struct drp drp;
+  FerricPdrBridge bridge;
+} FerricDrpBundle;
+#pragma pack(pop)
+
+_Static_assert(sizeof(struct drp) == 56, "DRP must be 56 bytes");
+
+#define AEP_INITIALIZE        0
+#define AEP_BOOT_COMPLETE     2
+#define AEP_CONFIG_DCB        3
+#define AEP_UNCONFIG_DCB      4
+#define AEP_DEVICE_INQUIRY    6
+#define AEP_UNINITIALIZE      15
+#define AEP_PEND_UNCONFIG_DCB 21
+#define AEP_SUCCESS           0
+#define AEP_FAILURE           0xFFFF
+#define AEP_NO_MORE_DEVICES   2
+
+#define ISP_CREATE_DDB        0
+#define ISP_INSERT_CALLDOWN   5
+
+#define DRP_MISC_PD           (1u << 0x13)
+#define DRP_IF_STD            0xFF
+#define DRP_BT_ESDI           0
+#define DRP_REMAIN_RESIDENT   1
+
+#define DCB_type_disk         0
+#define DCB_BUS_ESDI          0
+#define DCB_DEV_WRITEABLE     0x02u
+#define DCB_DEV_REMOVABLE     0x04u
+#define DCB_DEV_PHYSICAL      0x8000u
+#define DCB_dmd_physical      0x08u
+#define DCB_dmd_prot_mode     0x00100000u
+
+#define IOR_READ              0
+#define IOR_WRITE             1
+#define IOR_VERIFY            2
+#define IOR_MEDIA_CHECK       5
+#define IOR_MEDIA_CHECK_RESET 6
+#define IOR_LOAD_MEDIA        7
+#define IOR_EJECT_MEDIA       8
+#define IOR_LOCK_MEDIA        9
+#define IOR_UNLOCK_MEDIA      0x0A
+#define IOR_COMPUTE_GEOM      0x0C
+#define IOR_FLUSH_DRIVE       0x27
+#define IOR_FLUSH_DRIVE_AND_DISCARD 0x28
+
+#define IORF_SCATTER_GATHER   0x02u
+#define IORS_SUCCESS          0
+#define IORS_MEDIA_ERROR      0x14
+#define IORS_INVALID_COMMAND  0x16
+#define IORS_NO_DEVICE        0x17
+#define IORS_NO_MEDIA         0x18
+
+extern u32 ios_register(void *drp);
+extern void pdr_call1(void *fn, void *arg);
+extern void thk_aer(void);
+extern void thk_request(void);
+
+static struct ilb g_ilb;
+
+typedef struct {
+  struct dcb *dcb;
+  void *sysCtx;
+  FerricSubmitAsyncFn submitFn;
+  u32 totalBlocks;
+  u32 blockSize;
+  volatile u32 attached;
+} PdrSlot;
+
+static PdrSlot g_slot;
+
+static void pdr_complete_iop(void *iopPtr, u16 iorStatus) {
+  struct iop *p = (struct iop *)iopPtr;
+  p->ior.status = iorStatus;
+  p->callback_ptr -= 8;
+  u32 *cb = (u32 *)p->callback_ptr;
+  pdr_call1((void *)cb[0], p);
+}
+
+static void pdr_update_geom(struct dcb *d, u32 sectors) {
+  if (!d)
+    return;
+  if (sectors < 64)
+    sectors = 2880;
+  d->actual_blk_size = 512;
+  d->actual_sector_cnt[0] = sectors;
+  d->actual_sector_cnt[1] = 0;
+  d->actual_spt = 63;
+  d->actual_head_cnt = 255;
+  u32 cyl = sectors / (255u * 63u);
+  d->actual_cyl_cnt = cyl ? cyl : 1u;
+}
+
+static void pdr_on_attach(u32 slot, void *sysCtx, u32 totalBlocks, u32 blockSize,
+                          const char *vendor, const char *product,
+                          FerricSubmitAsyncFn submitFn) {
+  (void)vendor;
+  (void)product;
+  if (slot != 0 || blockSize != 512u || totalBlocks == 0)
+    return;
+  g_slot.sysCtx = sysCtx;
+  g_slot.submitFn = submitFn;
+  g_slot.totalBlocks = totalBlocks;
+  g_slot.blockSize = blockSize;
+  pdr_update_geom(g_slot.dcb, totalBlocks);
+  g_slot.attached = 1;
+}
+
+static void pdr_on_detach(u32 slot, void *sysCtx) {
+  if (slot != 0 || g_slot.sysCtx != sysCtx)
+    return;
+  g_slot.attached = 0;
+  g_slot.submitFn = 0;
+  g_slot.sysCtx = 0;
+  g_slot.totalBlocks = 0;
+}
+
+FerricDrpBundle g_bundle = {
+    .drp = {
+        .eyecatch = {'X', 'X', 'X', 'X', 'X', 'X', 'X', 'X'},
+        .lgn = DRP_MISC_PD,
+        .aer = (u32)&thk_aer,
+        .ilb = (u32)&g_ilb,
+        .name = "FerricUSB PDR   ",
+        .revision = 1,
+        .feature_code = 0,
+        .if_requirements = DRP_IF_STD,
+        .bus_type = DRP_BT_ESDI,
+        .reg_result = 0,
+        .reference_data = 0,
+    },
+    .bridge = {
+        .magic = FERRIC_PDR_BRIDGE_MAGIC,
+        .version = FERRIC_PDR_BRIDGE_VER,
+        .onAttach = pdr_on_attach,
+        .onDetach = pdr_on_detach,
+        .completeIop = pdr_complete_iop,
+    },
+};
+
+static void copy_pad(char *dst, const char *src, u32 n) {
+  u32 i = 0;
+  for (; i < n && src[i]; i++)
+    dst[i] = src[i];
+  for (; i < n; i++)
+    dst[i] = ' ';
+}
+
+void pdr_aer(struct aep *a) {
+  a->result = AEP_SUCCESS;
+  if (a->func == AEP_INITIALIZE) {
+    struct aep_init *ai = (struct aep_init *)a;
+    struct isp_ddb_create isp;
+    fu_zero(&isp, sizeof(isp));
+    isp.hdr.func = ISP_CREATE_DDB;
+    isp.size = sizeof(struct iosddb);
+    pdr_call1((void *)g_ilb.service_rtn, &isp);
+    if (isp.hdr.result != 0 || !isp.ptr) {
+      a->result = AEP_FAILURE;
+      return;
+    }
+    a->ddb = isp.ptr;
+    ai->max_target = 1;
+    ai->max_lun = 1;
+    return;
+  }
+  if (a->func == AEP_DEVICE_INQUIRY) {
+    struct aep_dcb *ad = (struct aep_dcb *)a;
+    struct dcb *d = (struct dcb *)ad->dcb;
+    if (!d || d->scsi_target_id != 0 || d->scsi_lun != 0) {
+      a->result = AEP_NO_MORE_DEVICES;
+      return;
+    }
+    d->device_type = DCB_type_disk;
+    d->bus_type = DCB_BUS_ESDI;
+    d->device_flags = DCB_DEV_REMOVABLE | DCB_DEV_WRITEABLE | DCB_DEV_PHYSICAL;
+    d->dmd_flags |= DCB_dmd_physical | DCB_dmd_prot_mode;
+    d->max_xfer_len = 65536;
+    d->max_sg_elements = 16;
+    pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : 2880);
+    copy_pad(d->vendor_id, "FERRIC", 8);
+    copy_pad(d->product_id, "USB MASS STORAGE", 16);
+    copy_pad(d->rev_level, "0.20", 4);
+    copy_pad(d->port_name, "FERRICPD", 8);
+    g_slot.dcb = d;
+
+    struct isp_calldown ic;
+    fu_zero(&ic, sizeof(ic));
+    ic.hdr.func = ISP_INSERT_CALLDOWN;
+    ic.dcb = (u32)d;
+    ic.req = (u32)&thk_request;
+    ic.ddb = a->ddb;
+    ic.lgn = 0x13;
+    pdr_call1((void *)g_ilb.service_rtn, &ic);
+    if (ic.hdr.result != 0)
+      a->result = AEP_FAILURE;
+    return;
+  }
+}
+
+void pdr_request(struct iop *p) {
+  struct ior *r = &p->ior;
+  u16 fn = r->func;
+  if (fn == IOR_READ || fn == IOR_WRITE) {
+    if (!g_slot.attached || !g_slot.submitFn) {
+      pdr_complete_iop(p, IORS_NO_MEDIA);
+      return;
+    }
+    u32 lba = r->start_addr[0];
+    u32 cnt = r->xfer_count;
+    if (cnt == 0) {
+      pdr_complete_iop(p, IORS_SUCCESS);
+      return;
+    }
+    u32 isWrite = (fn == IOR_WRITE) ? 1u : 0u;
+    u32 isSG = (r->flags & IORF_SCATTER_GATHER) ? 1u : 0u;
+    if (!g_slot.submitFn(g_slot.sysCtx, p, lba, cnt, (void *)r->buffer_ptr,
+                         isWrite, isSG)) {
+      pdr_complete_iop(p, IORS_NO_DEVICE);
+    }
+    return;
+  }
+  if (fn == IOR_COMPUTE_GEOM) {
+    struct dcb *d = (struct dcb *)p->physical_dcb;
+    pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : 2880);
+    pdr_complete_iop(p, IORS_SUCCESS);
+    return;
+  }
+  if (fn == IOR_MEDIA_CHECK || fn == IOR_MEDIA_CHECK_RESET ||
+      fn == IOR_VERIFY || fn == IOR_LOAD_MEDIA || fn == IOR_EJECT_MEDIA ||
+      fn == IOR_LOCK_MEDIA || fn == IOR_UNLOCK_MEDIA ||
+      fn == IOR_FLUSH_DRIVE || fn == IOR_FLUSH_DRIVE_AND_DISCARD) {
+    pdr_complete_iop(p, g_slot.attached ? IORS_SUCCESS : IORS_NO_MEDIA);
+    return;
+  }
+  pdr_complete_iop(p, IORS_INVALID_COMMAND);
+}
+
+static int g_registered;
+
+u32 pdr_control(u32 msg, u32 ebx, u32 edx) {
+  (void)ebx;
+  (void)edx;
+  /* Sys_Dynamic_Device_Init (0x1B) or Device_Init (0x01) */
+  if ((msg == 0x1B || msg == 0x01) && !g_registered) {
+    ios_register(&g_bundle.drp);
+    if (g_bundle.drp.reg_result == DRP_REMAIN_RESIDENT) {
+      g_registered = 1;
+      return 0; /* carry clear = success */
+    }
+    return 1; /* carry set = fail */
+  }
+  return 0;
+}
