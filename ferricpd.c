@@ -210,6 +210,9 @@ static void pdr_update_geom(struct dcb *d, u32 sectors) {
   d->actual_cyl_cnt = cyl ? cyl : 1u;
 }
 
+static u32 g_ddbCreated;
+extern FerricDrpBundle g_bundle;
+
 static void pdr_on_attach(u32 slot, void *sysCtx, u32 totalBlocks, u32 blockSize,
                           const char *vendor, const char *product,
                           FerricSubmitAsyncFn submitFn) {
@@ -223,6 +226,7 @@ static void pdr_on_attach(u32 slot, void *sysCtx, u32 totalBlocks, u32 blockSize
   g_slot.blockSize = blockSize;
   pdr_update_geom(g_slot.dcb, totalBlocks);
   g_slot.attached = 1;
+  g_bundle.bridge.attached = 1;
 }
 
 static void pdr_on_detach(u32 slot, void *sysCtx) {
@@ -232,6 +236,7 @@ static void pdr_on_detach(u32 slot, void *sysCtx) {
   g_slot.submitFn = 0;
   g_slot.sysCtx = 0;
   g_slot.totalBlocks = 0;
+  g_bundle.bridge.attached = 0;
 }
 
 FerricDrpBundle g_bundle = {
@@ -266,8 +271,15 @@ static void copy_pad(char *dst, const char *src, u32 n) {
 }
 
 void pdr_aer(struct aep *a) {
-  a->result = AEP_SUCCESS;
-  if (a->func == AEP_INITIALIZE) {
+  g_bundle.bridge.aepCount++;
+  switch (a->func) {
+  case AEP_INITIALIZE: {
+    g_bundle.bridge.initCount++;
+    /* IOS loops asking for additional adapters until we return AEP_FAILURE. */
+    if (g_ddbCreated) {
+      a->result = AEP_FAILURE;
+      return;
+    }
     struct aep_init *ai = (struct aep_init *)a;
     struct isp_ddb_create isp;
     fu_zero(&isp, sizeof(isp));
@@ -278,12 +290,15 @@ void pdr_aer(struct aep *a) {
       a->result = AEP_FAILURE;
       return;
     }
+    g_ddbCreated = isp.ptr;
     a->ddb = isp.ptr;
-    ai->max_target = 1;
-    ai->max_lun = 1;
+    ai->max_target = 0;
+    ai->max_lun = 0;
+    a->result = AEP_SUCCESS;
     return;
   }
-  if (a->func == AEP_DEVICE_INQUIRY) {
+  case AEP_DEVICE_INQUIRY: {
+    g_bundle.bridge.inqCount++;
     struct aep_dcb *ad = (struct aep_dcb *)a;
     struct dcb *d = (struct dcb *)ad->dcb;
     if (!d || d->scsi_target_id != 0 || d->scsi_lun != 0) {
@@ -292,32 +307,50 @@ void pdr_aer(struct aep *a) {
     }
     d->device_type = DCB_type_disk;
     d->bus_type = DCB_BUS_ESDI;
-    d->device_flags = DCB_DEV_REMOVABLE | DCB_DEV_WRITEABLE | DCB_DEV_PHYSICAL;
+    d->device_flags |= DCB_DEV_REMOVABLE | DCB_DEV_WRITEABLE | DCB_DEV_PHYSICAL;
     d->dmd_flags |= DCB_dmd_physical | DCB_dmd_prot_mode;
     d->max_xfer_len = 65536;
     d->max_sg_elements = 16;
     pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : 2880);
     copy_pad(d->vendor_id, "FERRIC", 8);
     copy_pad(d->product_id, "USB MASS STORAGE", 16);
-    copy_pad(d->rev_level, "0.20", 4);
+    copy_pad(d->rev_level, "0.32", 4);
     copy_pad(d->port_name, "FERRICPD", 8);
     g_slot.dcb = d;
-
+    g_bundle.bridge.dcbAddr = (u32)d;
+    a->result = AEP_SUCCESS;
+    return;
+  }
+  case AEP_CONFIG_DCB: {
+    g_bundle.bridge.cfgCount++;
+    struct aep_dcb *ad = (struct aep_dcb *)a;
     struct isp_calldown ic;
     fu_zero(&ic, sizeof(ic));
     ic.hdr.func = ISP_INSERT_CALLDOWN;
-    ic.dcb = (u32)d;
+    ic.dcb = ad->dcb;
     ic.req = (u32)&thk_request;
     ic.ddb = a->ddb;
-    ic.lgn = 0x13;
+    ic.flags = DCB_dmd_physical | DCB_dmd_prot_mode;
+    ic.lgn = a->lgn;
     pdr_call1((void *)g_ilb.service_rtn, &ic);
-    if (ic.hdr.result != 0)
-      a->result = AEP_FAILURE;
+    a->result = (ic.hdr.result == 0) ? AEP_SUCCESS : AEP_FAILURE;
+    return;
+  }
+  case AEP_BOOT_COMPLETE:
+  case AEP_UNCONFIG_DCB:
+  case AEP_PEND_UNCONFIG_DCB:
+  case AEP_UNINITIALIZE:
+    a->result = AEP_SUCCESS;
+    return;
+  default:
+    /* Let TSDs/VSDs (e.g. DISKTSD AEP_ASSOCIATE_DCB) claim non-PDR AEPs. */
+    a->result = AEP_FAILURE;
     return;
   }
 }
 
 void pdr_request(struct iop *p) {
+  g_bundle.bridge.reqCount++;
   struct ior *r = &p->ior;
   u16 fn = r->func;
   if (fn == IOR_READ || fn == IOR_WRITE) {
@@ -363,6 +396,7 @@ u32 pdr_control(u32 msg, u32 ebx, u32 edx) {
   /* Sys_Dynamic_Device_Init (0x1B) or Device_Init (0x01) */
   if ((msg == 0x1B || msg == 0x01) && !g_registered) {
     ios_register(&g_bundle.drp);
+    g_bundle.bridge.regResult = g_bundle.drp.reg_result;
     if (g_bundle.drp.reg_result == DRP_REMAIN_RESIDENT) {
       g_registered = 1;
       return 0; /* carry clear = success */

@@ -807,6 +807,57 @@ static NTSTATUS NTAPI fuDispatchIoctl(PDEVICE_OBJECT dev, PIRP irp) {
         }
       }
     }
+  } else if (code == IOCTL_FERRICUSB_DIAG) {
+    if (outLen < sizeof(FerricDiag)) {
+      st = STATUS_BUFFER_TOO_SMALL;
+    } else {
+      FerricDiag diag;
+      fu_zero(&diag, sizeof(diag));
+      diag.sysBridgeAttached = dx->bridge ? 1u : 0u;
+      FerricPdrBridge *pb = fuFindPdrBridge();
+      if (pb) {
+        diag.pdrFound = 1u;
+        diag.pdrRegResult = pb->regResult;
+        diag.pdrAepCount = pb->aepCount;
+        diag.pdrInitCount = pb->initCount;
+        diag.pdrInqCount = pb->inqCount;
+        diag.pdrCfgCount = pb->cfgCount;
+        diag.pdrReqCount = pb->reqCount;
+        diag.pdrDcbAddr = pb->dcbAddr;
+        diag.pdrAttached = pb->attached;
+        if (pb->dcbAddr) {
+          const u8 *dcb = (const u8 *)pb->dcbAddr;
+          diag.pdrDcbDriveLttr = dcb[20]; /* drive_lttr_equiv */
+          diag.pdrDcbVrp = *(const u32 *)(dcb + 24); /* vrp_ptr */
+        }
+      }
+      /* Locate FERRICFS.VXD via VMM Get_DDB("FERRICFS") -> DDB_Reference_Data */
+      static const char fsName[8] = {'F', 'E', 'R', 'R', 'I', 'C', 'F', 'S'};
+      u32 fsDdb = 0;
+      __asm__ __volatile__(
+          "xor %%eax, %%eax\n\t"
+          "mov %1, %%edi\n\t"
+          "int $0x20\n\t"
+          ".long 0x00010146\n\t"
+          "mov %%ecx, %0\n\t"
+          : "=r"(fsDdb)
+          : "r"(fsName)
+          : "eax", "ecx", "edi", "cc", "memory");
+      if (fsDdb) {
+        u32 ref = *(const u32 *)(fsDdb + 0x2C);
+        if (ref) {
+          const FerricFsDiag *fd = (const FerricFsDiag *)ref;
+          if (fd->magic == FERRIC_FS_DIAG_MAGIC &&
+              fd->version == FERRIC_FS_DIAG_VER) {
+            diag.fsFound = 1u;
+            diag.fs = *fd;
+          }
+        }
+      }
+      fu_copy(sysBuf, &diag, sizeof(diag));
+      infoBytes = sizeof(diag);
+      st = STATUS_SUCCESS;
+    }
   }
 
   KeSetEvent(&dx->ioLock, IO_NO_INCREMENT, FALSE);

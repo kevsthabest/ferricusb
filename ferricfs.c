@@ -846,16 +846,29 @@ static const struct hndlmisc g_hmisc;
 static const struct hndlmisc g_fmisc;
 static int __cdecl fs_mount(struct ioreq *ir);
 
+FerricFsDiag g_fsdiag = {
+  FERRIC_FS_DIAG_MAGIC, FERRIC_FS_DIAG_VER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+};
+
 static int do_mount(struct ioreq *ir) {
   struct vrp *vrp = (struct vrp *)ir->aux1;
   u8 drive = (u8)ir->aux2;
+  g_fsdiag.mountCalls++;
+  g_fsdiag.lastDrive = drive;
+  g_fsdiag.lastBlockSize = vrp ? vrp->block_size : 0;
+  g_fsdiag.lastPartOff = vrp ? vrp->partition_offset : 0;
   FsVol *w = vol_new(vrp, drive);
-  if (!w)
-    return E_BADFORMAT;
-  if (!vol_probe_mount(w)) {
-    vol_free(w);
+  if (!w) {
+    g_fsdiag.lastMountRet = E_BADFORMAT;
     return E_BADFORMAT;
   }
+  if (!vol_probe_mount(w)) {
+    vol_free(w);
+    g_fsdiag.lastMountRet = E_BADFORMAT;
+    return E_BADFORMAT;
+  }
+  g_fsdiag.lastFsType = w->fsType;
+  g_fsdiag.lastMountRet = 0;
   for (FsVol *o = g_vols; o; o = o->next) {
     if (o->vrp == vrp && vol_same(o, w)) {
       vol_free(w);
@@ -1706,7 +1719,10 @@ static const struct hndlmisc g_fmisc = {
 };
 
 void __cdecl ferricfs_vxd_init(void) {
-  if (!vx_ifs_version())
+  g_fsdiag.initReached = 1;
+  u32 ver = vx_ifs_version();
+  g_fsdiag.ifsVer = ver;
+  if (!ver)
     return;
   g_sem = vx_sem_create();
   if (!g_sem)
@@ -1718,5 +1734,6 @@ void __cdecl ferricfs_vxd_init(void) {
   g_drp.aer = (u32)ferr_aer;
   g_drp.ilb = (u32)&g_ilb;
   vx_ios_register(&g_drp);
-  vx_register_mount(fs_mount, IFSMGRVERSION, 0);
+  g_fsdiag.iosRegResult = g_drp.reg_result;
+  g_fsdiag.mountRegRet = (u32)vx_register_mount(fs_mount, IFSMGRVERSION, 0);
 }

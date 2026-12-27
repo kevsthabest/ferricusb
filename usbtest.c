@@ -124,6 +124,30 @@ void WINAPI start(void) {
         }
       }
     }
+    FerricDiag diag;
+    fu_zero(&diag, sizeof(diag));
+    if (DeviceIoControl(h, IOCTL_FERRICUSB_DIAG, NULL, 0, &diag, sizeof(diag),
+                        &got, NULL) &&
+        got >= sizeof(diag)) {
+      wsprintfA(lineBuf,
+                "  PDR: found=%lu sysBridge=%lu reg=%lu AEP=%lu init=%lu inq=%lu cfg=%lu req=%lu att=%lu dcb=0x%08lX drv=%lu vrp=0x%08lX\r\n",
+                (unsigned long)diag.pdrFound, (unsigned long)diag.sysBridgeAttached,
+                (unsigned long)diag.pdrRegResult, (unsigned long)diag.pdrAepCount,
+                (unsigned long)diag.pdrInitCount, (unsigned long)diag.pdrInqCount,
+                (unsigned long)diag.pdrCfgCount, (unsigned long)diag.pdrReqCount,
+                (unsigned long)diag.pdrAttached, (unsigned long)diag.pdrDcbAddr,
+                (unsigned long)diag.pdrDcbDriveLttr, (unsigned long)diag.pdrDcbVrp);
+      putsOut(lineBuf);
+      wsprintfA(lineBuf,
+                "  FSD: found=%lu init=%lu ifsVer=0x%lX iosReg=%lu mntReg=%lu mntCalls=%lu lastDrv=%lu bs=%lu partOff=%lu lastRet=%lu fsType=%lu\r\n",
+                (unsigned long)diag.fsFound, (unsigned long)diag.fs.initReached,
+                (unsigned long)diag.fs.ifsVer, (unsigned long)diag.fs.iosRegResult,
+                (unsigned long)diag.fs.mountRegRet, (unsigned long)diag.fs.mountCalls,
+                (unsigned long)diag.fs.lastDrive, (unsigned long)diag.fs.lastBlockSize,
+                (unsigned long)diag.fs.lastPartOff, (unsigned long)diag.fs.lastMountRet,
+                (unsigned long)diag.fs.lastFsType);
+      putsOut(lineBuf);
+    }
     CloseHandle(h);
   }
 

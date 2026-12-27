@@ -40,7 +40,7 @@ _FERRICFS_DDB:
     .long _ferricfs_control     /* +0x18 DDB_Control_Proc */
     .long 0, 0                  /* +0x1C DDB_V86_API_Proc, DDB_PM_API_Proc */
     .long 0, 0                  /* +0x24 DDB_V86_API_CSIP, DDB_PM_API_CSIP */
-    .long 0                     /* +0x2C DDB_Reference_Data */
+    .long _g_fsdiag             /* +0x2C DDB_Reference_Data -> FerricFsDiag */
     .long 0, 0                  /* +0x30 DDB_Service_Table_Ptr, Size */
     .long 0                     /* +0x38 DDB_Win32_Service_Table */
     .long 0x50726576            /* +0x3C 'Prev' */

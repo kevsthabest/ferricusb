@@ -12,6 +12,7 @@ typedef unsigned int u32;
 #define IOCTL_FERRICUSB_PROBE        0x00222004u
 #define IOCTL_FERRICUSB_READ_SECTORS 0x00222008u
 #define IOCTL_FERRICUSB_RESET        0x0022200Cu
+#define IOCTL_FERRICUSB_DIAG         0x00222010u
 
 #define FERRICUSB_MAX_SECTORS_PER_IO 8u
 #define FERRICUSB_BOT_CBW_SIG 0x43425355u /* "USBC" */
@@ -238,7 +239,7 @@ static void scsi_build_write10(u8 cdb[10], u32 lba, u16 blocks) {
 /* Ring-0 bridge shared between FERRICUS.PDR (IOS port driver) and FERRICUS.SYS (WDM).
  * Located by FERRICUS.SYS via VMM Get_DDB("FERRICPD") -> DDB_Reference_Data + sizeof(DRP). */
 #define FERRIC_PDR_BRIDGE_MAGIC 0x44505546u /* "FUPD" */
-#define FERRIC_PDR_BRIDGE_VER   0x00020000u
+#define FERRIC_PDR_BRIDGE_VER   0x00030000u
 
 typedef int (*FerricSubmitAsyncFn)(void *sysCtx, void *iop, u32 lba, u32 count,
                                    void *buf, u32 isWrite, u32 isSG);
@@ -251,7 +252,54 @@ typedef struct {
                    FerricSubmitAsyncFn submitFn);
   void (*onDetach)(u32 slot, void *sysCtx);
   void (*completeIop)(void *iop, u16 iorStatus);
+  /* Live Ring-0 telemetry populated by FERRICUS.PDR */
+  u32 regResult;
+  u32 aepCount;
+  u32 initCount;
+  u32 inqCount;
+  u32 cfgCount;
+  u32 reqCount;
+  u32 dcbAddr;
+  u32 attached;
 } FerricPdrBridge;
+
+/* Live Ring-0 telemetry populated by FERRICFS.VXD (at DDB_Reference_Data). */
+#define FERRIC_FS_DIAG_MAGIC 0x46534646u /* "FFSF" */
+#define FERRIC_FS_DIAG_VER   0x00010000u
+
+typedef struct {
+  u32 magic;
+  u32 version;
+  u32 initReached;
+  u32 ifsVer;
+  u32 iosRegResult;
+  u32 mountRegRet;
+  u32 mountCalls;
+  u32 verifyCalls;
+  u32 lastDrive;
+  u32 lastBlockSize;
+  u32 lastPartOff;
+  u32 lastMountRet;
+  u32 lastFsType;
+} FerricFsDiag;
+
+/* Combined diagnostic snapshot returned by IOCTL_FERRICUSB_DIAG. */
+typedef struct {
+  u32 sysBridgeAttached;
+  u32 pdrFound;
+  u32 pdrRegResult;
+  u32 pdrAepCount;
+  u32 pdrInitCount;
+  u32 pdrInqCount;
+  u32 pdrCfgCount;
+  u32 pdrReqCount;
+  u32 pdrDcbAddr;
+  u32 pdrAttached;
+  u32 pdrDcbDriveLttr;
+  u32 pdrDcbVrp;
+  u32 fsFound;
+  FerricFsDiag fs;
+} FerricDiag;
 
 /* Win9x IOS logical scatter-gather entry ({sector_count, linear_ptr}, 0-terminated). */
 typedef struct {
