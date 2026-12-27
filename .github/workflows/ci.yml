@@ -36,7 +36,7 @@ jobs:
           python3 - <<'PY'
           import struct, subprocess, re
 
-          for path, is_sys in (('FERRICUS.SYS', True), ('USBTEST.EXE', False), ('FEXFAT.EXE', False), ('FNTFS.EXE', False)):
+          for path, is_sys in (('FERRICUS.SYS', True), ('USBTEST.EXE', False), ('FEXFAT.EXE', False), ('FNTFS.EXE', False), ('FSDIAG.EXE', False)):
               b = open(path, 'rb').read()
               pe = struct.unpack_from('<I', b, 60)[0]
               opt = pe + 24
@@ -83,7 +83,7 @@ jobs:
 
       - name: Package FerricUSB artifact
         run: |
-          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICFS.VXD FERRICUS.INF USBTEST.EXE FEXFAT.EXE FNTFS.EXE README.md
+          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICFS.VXD FERRICUS.INF USBTEST.EXE FEXFAT.EXE FNTFS.EXE FSDIAG.EXE README.md
 
       - name: Upload FerricUSB artifact
         uses: actions/upload-artifact@v4

@@ -73,8 +73,47 @@ _ferricfs_control:
     cld
     call _ferricfs_vxd_init
     popad
-2:
     clc
+    ret
+2:
+    cmp eax, 0x23               /* W32_DEVICEIOCONTROL (ESI -> DIOCParams) */
+    jne 3f
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    push ebp
+    cld
+    push esi
+    call _ferricfs_w32_ioctl
+    add esp, 4
+    pop ebp
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    clc
+    ret
+3:
+    clc
+    ret
+
+/* u32 vx_get_ddb(const char name[8]): returns DDB ptr (0 if not loaded) */
+.globl _vx_get_ddb
+_vx_get_ddb:
+    push ebx
+    push ecx
+    push edi
+    xor eax, eax
+    mov edi, [esp+16]
+    int 0x20
+    .long 0x00010146            /* SVC_Get_DDB */
+    mov eax, ecx
+    pop edi
+    pop ecx
+    pop ebx
     ret
 
 .macro CSVC0 name, svc

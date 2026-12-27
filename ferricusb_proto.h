@@ -239,7 +239,7 @@ static void scsi_build_write10(u8 cdb[10], u32 lba, u16 blocks) {
 /* Ring-0 bridge shared between FERRICUS.PDR (IOS port driver) and FERRICUS.SYS (WDM).
  * Located by FERRICUS.SYS via VMM Get_DDB("FERRICPD") -> DDB_Reference_Data + sizeof(DRP). */
 #define FERRIC_PDR_BRIDGE_MAGIC 0x44505546u /* "FUPD" */
-#define FERRIC_PDR_BRIDGE_VER   0x00030000u
+#define FERRIC_PDR_BRIDGE_VER   0x00020000u
 
 typedef int (*FerricSubmitAsyncFn)(void *sysCtx, void *iop, u32 lba, u32 count,
                                    void *buf, u32 isWrite, u32 isSG);

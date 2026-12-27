@@ -203,6 +203,7 @@ struct aep {
 /* ========================= Assembly Thunks ========================= */
 
 extern u32 __cdecl vx_ifs_version(void);
+extern u32 __cdecl vx_get_ddb(const char *name8);
 extern u32 __cdecl vx_sem_create(void);
 extern void __cdecl vx_sem_wait(u32 sem);
 extern void __cdecl vx_sem_signal(u32 sem);
@@ -1736,4 +1737,64 @@ void __cdecl ferricfs_vxd_init(void) {
   vx_ios_register(&g_drp);
   g_fsdiag.iosRegResult = g_drp.reg_result;
   g_fsdiag.mountRegRet = (u32)vx_register_mount(fs_mount, IFSMGRVERSION, 0);
+}
+
+#pragma pack(push, 1)
+struct dioc_params {
+  u32 internal1;
+  u32 vmHandle;
+  u32 internal2;
+  u32 ioctlCode;
+  u32 inBuf;
+  u32 inLen;
+  u32 outBuf;
+  u32 outLen;
+  u32 bytesRetPtr;
+  u32 overlapped;
+};
+#pragma pack(pop)
+
+u32 __cdecl ferricfs_w32_ioctl(struct dioc_params *p) {
+  if (!p)
+    return 87; /* ERROR_INVALID_PARAMETER */
+  if (p->ioctlCode == 0 || p->ioctlCode == 0xFFFFFFFFu)
+    return 0; /* DIOC_OPEN / DIOC_CLOSEHANDLE */
+  if (p->ioctlCode == 1) { /* Read-only FSD + PDR Ring-0 telemetry snapshot */
+    if (!p->outBuf || p->outLen < sizeof(FerricDiag))
+      return 122; /* ERROR_INSUFFICIENT_BUFFER */
+    FerricDiag diag;
+    fu_zero(&diag, sizeof(diag));
+    diag.fsFound = 1u;
+    diag.fs = g_fsdiag;
+    static const char pdrName[8] = {'F', 'E', 'R', 'R', 'I', 'C', 'P', 'D'};
+    u32 ddb = vx_get_ddb(pdrName);
+    if (ddb) {
+      u32 drpAddr = *(const u32 *)(ddb + 0x2C);
+      if (drpAddr) {
+        const FerricPdrBridge *pb = (const FerricPdrBridge *)(drpAddr + 56);
+        if (pb->magic == FERRIC_PDR_BRIDGE_MAGIC &&
+            pb->version == FERRIC_PDR_BRIDGE_VER) {
+          diag.pdrFound = 1u;
+          diag.pdrRegResult = pb->regResult;
+          diag.pdrAepCount = pb->aepCount;
+          diag.pdrInitCount = pb->initCount;
+          diag.pdrInqCount = pb->inqCount;
+          diag.pdrCfgCount = pb->cfgCount;
+          diag.pdrReqCount = pb->reqCount;
+          diag.pdrDcbAddr = pb->dcbAddr;
+          diag.pdrAttached = pb->attached;
+          if (pb->dcbAddr) {
+            const u8 *dcb = (const u8 *)pb->dcbAddr;
+            diag.pdrDcbDriveLttr = dcb[20];
+            diag.pdrDcbVrp = *(const u32 *)(dcb + 24);
+          }
+        }
+      }
+    }
+    fu_copy((void *)p->outBuf, &diag, sizeof(diag));
+    if (p->bytesRetPtr)
+      *(u32 *)p->bytesRetPtr = sizeof(diag);
+    return 0;
+  }
+  return 50; /* ERROR_NOT_SUPPORTED */
 }

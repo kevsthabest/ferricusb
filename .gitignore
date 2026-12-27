@@ -4,6 +4,7 @@ FERRICFS.VXD
 USBTEST.EXE
 FEXFAT.EXE
 FNTFS.EXE
+FSDIAG.EXE
 ferricpd.pe
 ferricfs.pe
 *.o
