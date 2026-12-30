@@ -93,6 +93,12 @@ struct dcb {
   u32 bdd_next;
   u8 bdd_major, bdd_minor, bdd_subtype, bdd_int13;
   u32 bdd_flags;
+  u32 bdd_name_ptr;              /* 0xCF */
+  u32 apparent_sector_cnt[2];    /* 0xD3 */
+  u32 apparent_blk_size;         /* 0xDB */
+  u32 apparent_head_cnt;         /* 0xDF */
+  u32 apparent_cyl_cnt;          /* 0xE3 */
+  u32 apparent_spt;              /* 0xE7 */
 };
 struct ior {
   u32 next;
@@ -125,7 +131,11 @@ _Static_assert(sizeof(struct drp) == 56, "DRP must be 56 bytes");
 _Static_assert(__builtin_offsetof(struct dcb, next_logical_dcb) == 0x10, "DCB next_logical_dcb offset");
 _Static_assert(__builtin_offsetof(struct dcb, drive_lttr_equiv) == 0x14, "DCB drive_lttr_equiv offset");
 _Static_assert(__builtin_offsetof(struct dcb, vrp_ptr) == 0x18, "DCB vrp_ptr offset");
+_Static_assert(__builtin_offsetof(struct dcb, user_drvlet) == 0x48, "DCB user_drvlet offset");
+_Static_assert(__builtin_offsetof(struct dcb, actual_sector_cnt) == 0x54, "DCB actual_sector_cnt offset");
 _Static_assert(__builtin_offsetof(struct dcb, unit_on_ctl) == 0xBA, "DCB unit_on_ctl offset");
+_Static_assert(__builtin_offsetof(struct dcb, apparent_sector_cnt) == 0xD3, "DCB apparent_sector_cnt offset");
+_Static_assert(__builtin_offsetof(struct dcb, apparent_blk_size) == 0xDB, "DCB apparent_blk_size offset");
 
 #define AEP_INITIALIZE           0
 #define AEP_SYSTEM_CRIT_SHUTDOWN 1
@@ -158,6 +168,9 @@ _Static_assert(__builtin_offsetof(struct dcb, unit_on_ctl) == 0xBA, "DCB unit_on
 #define DCB_dmd_physical      0x08u
 #define DCB_dmd_prot_mode     0x00100000u
 
+#define FERRIC_DUMMY_SECTORS      131072u /* 64 MiB dummy geometry before USB attach (avoid 2880 floppy size) */
+#define DCB_TSD_INVALID_PARTITION 0x0001u
+
 #define IOR_READ              0
 #define IOR_WRITE             1
 #define IOR_VERIFY            2
@@ -168,6 +181,9 @@ _Static_assert(__builtin_offsetof(struct dcb, unit_on_ctl) == 0xBA, "DCB unit_on
 #define IOR_LOCK_MEDIA        9
 #define IOR_UNLOCK_MEDIA      0x0A
 #define IOR_COMPUTE_GEOM      0x0C
+#define IOR_CLEAR_QUEUE       0x10
+#define IOR_DOS_RESET         0x11
+#define IOR_SET_WRITE_STATUS  0x22
 #define IOR_FLUSH_DRIVE       0x27
 #define IOR_FLUSH_DRIVE_AND_DISCARD 0x28
 
@@ -211,14 +227,23 @@ static void pdr_update_geom(struct dcb *d, u32 sectors) {
   if (!d)
     return;
   if (sectors < 64)
-    sectors = 2880;
+    sectors = FERRIC_DUMMY_SECTORS;
+  u32 cyl = sectors / (255u * 63u);
+  if (!cyl)
+    cyl = 1u;
   d->actual_blk_size = 512;
   d->actual_sector_cnt[0] = sectors;
   d->actual_sector_cnt[1] = 0;
   d->actual_spt = 63;
   d->actual_head_cnt = 255;
-  u32 cyl = sectors / (255u * 63u);
-  d->actual_cyl_cnt = cyl ? cyl : 1u;
+  d->actual_cyl_cnt = cyl;
+  d->apparent_blk_shift = 9;
+  d->apparent_blk_size = 512;
+  d->apparent_sector_cnt[0] = sectors;
+  d->apparent_sector_cnt[1] = 0;
+  d->apparent_spt = 63;
+  d->apparent_head_cnt = 255;
+  d->apparent_cyl_cnt = cyl;
 }
 
 static u32 g_ddbCreated;
@@ -236,8 +261,15 @@ static void pdr_on_attach(u32 slot, void *sysCtx, u32 totalBlocks, u32 blockSize
   g_slot.totalBlocks = totalBlocks;
   g_slot.blockSize = blockSize;
   pdr_update_geom(g_slot.dcb, totalBlocks);
+  if (g_slot.dcb && g_slot.dcb->next_logical_dcb) {
+    /* Logical DCB is DCB_COMMON only (80 bytes); never write past 0x4F. */
+    u8 *ld = (u8 *)g_slot.dcb->next_logical_dcb;
+    *(u16 *)(ld + 0x16) &= (u16)~DCB_TSD_INVALID_PARTITION;
+    ld[0x3C] = 9; /* apparent_blk_shift = log2(512) */
+  }
   g_slot.mediaChanged = 1;
   g_slot.attached = 1;
+  g_bundle.bridge.totalBlocks = totalBlocks;
   g_bundle.bridge.attached = 1;
 }
 
@@ -249,6 +281,7 @@ static void pdr_on_detach(u32 slot, void *sysCtx) {
   g_slot.submitFn = 0;
   g_slot.sysCtx = 0;
   g_slot.totalBlocks = 0;
+  g_bundle.bridge.totalBlocks = 0;
   g_bundle.bridge.attached = 0;
 }
 
@@ -272,6 +305,10 @@ FerricDrpBundle g_bundle = {
         .onAttach = pdr_on_attach,
         .onDetach = pdr_on_detach,
         .completeIop = pdr_complete_iop,
+        .extraMagic = FERRIC_PDR_EXTRA_MAGIC,
+        .cfgCalldownRes = 0xFFFFu,
+        .lastIorFunc = 0xFFFFu,
+        .origUserDrvlet = 0xFFFFFFFFu,
     },
 };
 
@@ -285,6 +322,8 @@ static void copy_pad(char *dst, const char *src, u32 n) {
 
 void pdr_aer(struct aep *a) {
   g_bundle.bridge.aepCount++;
+  if (a->func < 32u)
+    g_bundle.bridge.aepMask |= (1u << a->func);
   switch (a->func) {
   case AEP_INITIALIZE: {
     g_bundle.bridge.initCount++;
@@ -303,6 +342,7 @@ void pdr_aer(struct aep *a) {
       a->result = AEP_FAILURE;
       return;
     }
+    ((struct iosddb *)isp.ptr)->devnode_ptr = ai->hdevnode;
     g_ddbCreated = isp.ptr;
     a->ddb = isp.ptr;
     ai->max_target = 0;
@@ -319,6 +359,10 @@ void pdr_aer(struct aep *a) {
       a->result = AEP_NO_MORE_DEVICES;
       return;
     }
+    g_bundle.bridge.origUserDrvlet = d->user_drvlet;
+    /* A zeroed user_drvlet can be misread by DISKTSD as forcing A:..A:. */
+    if (d->user_drvlet == 0)
+      d->user_drvlet = 0xFFFFu;
     d->device_type = DCB_type_disk;
     d->bus_type = DCB_BUS_ESDI;
     d->scsi_target_id = d->unit_on_ctl;
@@ -328,10 +372,10 @@ void pdr_aer(struct aep *a) {
     d->inquiry_flags[1] = 0x80; /* SCSI RMB removable media bit */
     d->max_xfer_len = 65536;
     d->max_sg_elements = 16;
-    pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : 2880);
+    pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : FERRIC_DUMMY_SECTORS);
     copy_pad(d->vendor_id, "FERRIC", 8);
     copy_pad(d->product_id, "USB MASS STORAGE", 16);
-    copy_pad(d->rev_level, "0.34", 4);
+    copy_pad(d->rev_level, "0.35", 4);
     copy_pad(d->port_name, "FERRICPD", 8);
     g_slot.dcb = d;
     g_bundle.bridge.dcbAddr = (u32)d;
@@ -354,6 +398,7 @@ void pdr_aer(struct aep *a) {
     ic.flags = DCB_dmd_physical | DCB_dmd_prot_mode;
     ic.lgn = a->lgn;
     pdr_call1((void *)g_ilb.service_rtn, &ic);
+    g_bundle.bridge.cfgCalldownRes = ic.hdr.result;
     a->result = (ic.hdr.result == 0) ? AEP_SUCCESS : AEP_FAILURE;
     return;
   }
@@ -378,6 +423,7 @@ void pdr_request(struct iop *p) {
   g_bundle.bridge.reqCount++;
   struct ior *r = &p->ior;
   u16 fn = r->func;
+  g_bundle.bridge.lastIorFunc = fn;
   if (fn == IOR_READ || fn == IOR_WRITE) {
     if (!g_slot.attached || !g_slot.submitFn) {
       pdr_complete_iop(p, IORS_NO_MEDIA);
@@ -399,7 +445,7 @@ void pdr_request(struct iop *p) {
   }
   if (fn == IOR_COMPUTE_GEOM) {
     struct dcb *d = (struct dcb *)p->physical_dcb;
-    pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : 2880);
+    pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : FERRIC_DUMMY_SECTORS);
     pdr_complete_iop(p, IORS_SUCCESS);
     return;
   }
@@ -421,6 +467,8 @@ void pdr_request(struct iop *p) {
   }
   if (fn == IOR_VERIFY || fn == IOR_LOAD_MEDIA || fn == IOR_EJECT_MEDIA ||
       fn == IOR_LOCK_MEDIA || fn == IOR_UNLOCK_MEDIA ||
+      fn == IOR_CLEAR_QUEUE || fn == IOR_DOS_RESET ||
+      fn == IOR_SET_WRITE_STATUS ||
       fn == IOR_FLUSH_DRIVE || fn == IOR_FLUSH_DRIVE_AND_DISCARD) {
     pdr_complete_iop(p, g_slot.attached ? IORS_SUCCESS : IORS_NO_MEDIA);
     return;

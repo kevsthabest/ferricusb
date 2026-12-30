@@ -118,6 +118,12 @@ struct isp_free {
   u32 ptr;
 };
 
+struct isp_gfnd {
+  u16 func, result;
+  u32 offset, found;
+  u8 type, pad[3];
+};
+
 struct vrp {
   u32 demand_flags, event_flags;
   u16 max_sgd, max_req_size;
@@ -141,6 +147,8 @@ struct aep {
   u16 func, result;
 };
 #pragma pack(pop)
+
+_Static_assert(sizeof(struct isp_gfnd) == 16, "isp_gfnd must be 16 bytes");
 
 #define IFS_VERSION       0x030A
 #define IFS_REVISION      0x10
@@ -187,6 +195,7 @@ struct aep {
 #define DRP_FSD                   0x00000004UL
 #define ISP_CREATE_IOP            2
 #define ISP_DEALLOC_MEM           4
+#define ISP_GET_FIRST_NEXT_DCB    8
 #define ISP_MUST_SUCCEED          0x02
 #define IOR_READ                  0
 #define IOR_GEN_IOCTL             0x0D
@@ -198,6 +207,7 @@ struct aep {
 #define IORF_LOGICAL_START_SECTOR 0x80000UL
 #define IORS_ERROR                0x10
 #define DCB_DEV_REMOVABLE         0x04
+#define DCB_DEV_PHYSICAL          0x8000u
 #define IOR_PENDING(r) (*(volatile u32 *)((u8 *)(r) + 0x58))
 
 /* ========================= Assembly Thunks ========================= */
@@ -303,11 +313,15 @@ static char g_parentPath[260];
 static char g_lastAscii[260];
 static u16 g_lastPat[260];
 static u16 g_tmpU16[260];
+static FerricDiag g_diagSnap;
+static FerricDcbList g_dcbSnap;
+extern FerricFsDiag g_fsdiag;
 
 static void __cdecl ferr_aer(struct aep *a) { a->result = 0; }
 
 static struct drp g_drp = {
-  "FERRICFS", DRP_FSD, 0, 0, "FerricFS RO FSD ", 1, 0, 0, 0, 0, 0, {0, 0}, 0
+  {'X', 'X', 'X', 'X', 'X', 'X', 'X', 'X'}, DRP_FSD, 0, 0,
+  "FerricFS RO FSD ", 1, 0, 0xFF, 0, 0, 0, {0, 0}, 0
 };
 
 static void *zalloc(u32 n) {
@@ -359,13 +373,17 @@ static int ios_read_sectors(FsVol *w, u32 lba, u32 count, u8 *buf) {
     if (g_ilb.io_criteria_rtn && vx_call1(g_ilb.io_criteria_rtn, r))
       r->flags |= IORF_DOUBLE_BUFFER;
     IOR_PENDING(r) = 1;
+    g_fsdiag.iosReadCalls++;
     vx_ios_send(r, w->dcb);
     vx_cli();
     while (IOR_PENDING(r))
       vx_block((u32)r, 1);
     vx_sti();
+    g_fsdiag.lastIorStatus = r->status;
     if (r->status >= IORS_ERROR)
       return 0;
+    if (lba == 0)
+      g_fsdiag.lastVbrSig = *(const u32 *)g_ioBuf;
     fu_copy(buf, g_ioBuf, chunk * 512u);
     lba += chunk;
     count -= chunk;
@@ -767,11 +785,20 @@ static void vol_unref(FsVol *w) {
 }
 
 static FsVol *vol_new(struct vrp *vrp, u8 drive) {
-  if (!vrp || vrp->block_size != 512)
+  if (!vrp || vrp->block_size != 512) {
+    g_fsdiag.lastVolNewErr = 1;
     return 0;
+  }
   FsVol *w = (FsVol *)zalloc(sizeof(*w));
-  if (!w)
+  if (!w) {
+    g_fsdiag.lastVolNewErr = 2;
     return 0;
+  }
+  if (!g_ilb.service_rtn) {
+    vx_heap_free(w, 0);
+    g_fsdiag.lastVolNewErr = 4;
+    return 0;
+  }
   w->vrp = vrp;
   w->dcb = vrp->device_handle;
   w->drive = drive;
@@ -788,10 +815,12 @@ static FsVol *vol_new(struct vrp *vrp, u8 drive) {
   vx_call1(g_ilb.service_rtn, &c);
   if (!c.iop) {
     vx_heap_free(w, 0);
+    g_fsdiag.lastVolNewErr = 3;
     return 0;
   }
   w->ior = (struct ior *)(c.iop + c.delta);
   w->ior->private_client = c.delta;
+  g_fsdiag.lastVolNewErr = 0;
   return w;
 }
 
@@ -848,7 +877,8 @@ static const struct hndlmisc g_fmisc;
 static int __cdecl fs_mount(struct ioreq *ir);
 
 FerricFsDiag g_fsdiag = {
-  FERRIC_FS_DIAG_MAGIC, FERRIC_FS_DIAG_VER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  .magic = FERRIC_FS_DIAG_MAGIC,
+  .version = FERRIC_FS_DIAG_VER,
 };
 
 static int do_mount(struct ioreq *ir) {
@@ -858,10 +888,19 @@ static int do_mount(struct ioreq *ir) {
   g_fsdiag.lastDrive = drive;
   g_fsdiag.lastBlockSize = vrp ? vrp->block_size : 0;
   g_fsdiag.lastPartOff = vrp ? vrp->partition_offset : 0;
-  FsVol *w = vol_new(vrp, drive);
-  if (!w) {
+  g_fsdiag.lastVrp = (u32)vrp;
+  g_fsdiag.lastVrpDev = vrp ? vrp->device_handle : 0;
+  g_fsdiag.lastVrpMaxReq =
+      vrp ? (((u32)vrp->max_req_size << 16) | (vrp->delta_to_ior & 0xFFFFu)) : 0;
+  if (!vrp || vrp->block_size != 512) {
     g_fsdiag.lastMountRet = E_BADFORMAT;
     return E_BADFORMAT;
+  }
+  FsVol *w = vol_new(vrp, drive);
+  if (!w) {
+    g_fsdiag.volNewFails++;
+    g_fsdiag.lastMountRet = E_NOMEM;
+    return E_NOMEM;
   }
   if (!vol_probe_mount(w)) {
     vol_free(w);
@@ -1736,6 +1775,7 @@ void __cdecl ferricfs_vxd_init(void) {
   g_drp.ilb = (u32)&g_ilb;
   vx_ios_register(&g_drp);
   g_fsdiag.iosRegResult = g_drp.reg_result;
+  g_fsdiag.ilbServiceRtn = g_ilb.service_rtn;
   g_fsdiag.mountRegRet = (u32)vx_register_mount(fs_mount, IFSMGRVERSION, 0);
 }
 
@@ -1762,10 +1802,10 @@ u32 __cdecl ferricfs_w32_ioctl(struct dioc_params *p) {
   if (p->ioctlCode == 1) { /* Read-only FSD + PDR Ring-0 telemetry snapshot */
     if (!p->outBuf || p->outLen < sizeof(FerricDiag))
       return 122; /* ERROR_INSUFFICIENT_BUFFER */
-    FerricDiag diag;
-    fu_zero(&diag, sizeof(diag));
-    diag.fsFound = 1u;
-    diag.fs = g_fsdiag;
+    enter();
+    fu_zero(&g_diagSnap, sizeof(g_diagSnap));
+    g_diagSnap.fsFound = 1u;
+    g_diagSnap.fs = g_fsdiag;
     static const char pdrName[8] = {'F', 'E', 'R', 'R', 'I', 'C', 'P', 'D'};
     u32 ddb = vx_get_ddb(pdrName);
     if (ddb) {
@@ -1774,28 +1814,108 @@ u32 __cdecl ferricfs_w32_ioctl(struct dioc_params *p) {
         const FerricPdrBridge *pb = (const FerricPdrBridge *)(drpAddr + 56);
         if (pb->magic == FERRIC_PDR_BRIDGE_MAGIC &&
             pb->version == FERRIC_PDR_BRIDGE_VER) {
-          diag.pdrFound = 1u;
-          diag.pdrRegResult = pb->regResult;
-          diag.pdrAepCount = pb->aepCount;
-          diag.pdrInitCount = pb->initCount;
-          diag.pdrInqCount = pb->inqCount;
-          diag.pdrCfgCount = pb->cfgCount;
-          diag.pdrReqCount = pb->reqCount;
-          diag.pdrDcbAddr = pb->dcbAddr;
-          diag.pdrAttached = pb->attached;
+          g_diagSnap.pdrFound = 1u;
+          g_diagSnap.pdrRegResult = pb->regResult;
+          g_diagSnap.pdrAepCount = pb->aepCount;
+          g_diagSnap.pdrInitCount = pb->initCount;
+          g_diagSnap.pdrInqCount = pb->inqCount;
+          g_diagSnap.pdrCfgCount = pb->cfgCount;
+          g_diagSnap.pdrReqCount = pb->reqCount;
+          g_diagSnap.pdrDcbAddr = pb->dcbAddr;
+          g_diagSnap.pdrAttached = pb->attached;
+          if (pb->extraMagic == FERRIC_PDR_EXTRA_MAGIC) {
+            g_diagSnap.pdrAepMask = pb->aepMask;
+            g_diagSnap.pdrCfgCalldownRes = pb->cfgCalldownRes;
+            g_diagSnap.pdrLastIorFunc = pb->lastIorFunc;
+            g_diagSnap.pdrTotalBlocks = pb->totalBlocks;
+            g_diagSnap.pdrOrigUserDrvlet = pb->origUserDrvlet;
+          }
           if (pb->dcbAddr) {
             const u8 *dcb = (const u8 *)pb->dcbAddr;
-            u32 logDcb = *(const u32 *)(dcb + 16);
-            const u8 *ld = logDcb ? (const u8 *)logDcb : dcb;
-            diag.pdrDcbDriveLttr = ld[20];
-            diag.pdrDcbVrp = *(const u32 *)(ld + 24);
+            u32 logDcb = *(const u32 *)(dcb + 0x10);
+            g_diagSnap.pdrLogDcb = logDcb;
+            g_diagSnap.pdrPhysPtrCd = *(const u32 *)(dcb + 0x08);
+            g_diagSnap.pdrPhysDevFlags = *(const u32 *)(dcb + 0x20);
+            g_diagSnap.pdrPhysUserDrvlet = *(const u16 *)(dcb + 0x48);
+            g_diagSnap.pdrPhysAppSec = *(const u32 *)(dcb + 0xD3);
+            if (logDcb) {
+              const u8 *ld = (const u8 *)logDcb;
+              g_diagSnap.pdrDcbDriveLttr = ld[0x14];
+              g_diagSnap.pdrDcbVrp = *(const u32 *)(ld + 0x18);
+              g_diagSnap.pdrLogPtrCd = *(const u32 *)(ld + 0x08);
+              g_diagSnap.pdrLogDevFlags = *(const u32 *)(ld + 0x20);
+              g_diagSnap.pdrLogTsdFlags = *(const u16 *)(ld + 0x16);
+            } else {
+              g_diagSnap.pdrDcbDriveLttr = 0xFFu;
+              g_diagSnap.pdrDcbVrp = *(const u32 *)(dcb + 0x18);
+            }
+          } else {
+            g_diagSnap.pdrDcbDriveLttr = 0xFFu;
           }
         }
       }
     }
-    fu_copy((void *)p->outBuf, &diag, sizeof(diag));
+    fu_copy((void *)p->outBuf, &g_diagSnap, sizeof(g_diagSnap));
     if (p->bytesRetPtr)
-      *(u32 *)p->bytesRetPtr = sizeof(diag);
+      *(u32 *)p->bytesRetPtr = sizeof(g_diagSnap);
+    leave();
+    return 0;
+  }
+  if (p->ioctlCode == 2) { /* Read-only IOS DCB list snapshot */
+    if (!p->outBuf || p->outLen < sizeof(FerricDcbList))
+      return 122; /* ERROR_INSUFFICIENT_BUFFER */
+    enter();
+    fu_zero(&g_dcbSnap, sizeof(g_dcbSnap));
+    if (g_ilb.service_rtn) {
+      u32 cur = 0;
+      for (u32 n = 0; n < FERRIC_MAX_DCBS; n++) {
+        struct isp_gfnd g;
+        fu_zero(&g, sizeof(g));
+        g.func = ISP_GET_FIRST_NEXT_DCB;
+        g.offset = cur;
+        g.type = 0xFFu;
+        vx_call1(g_ilb.service_rtn, &g);
+        if (g.result != 0 || !g.found || g.found == cur)
+          break;
+        cur = g.found;
+        const u8 *d = (const u8 *)cur;
+        FerricDcbEntry *e = &g_dcbSnap.entries[g_dcbSnap.count++];
+        e->addr = cur;
+        e->physDcb = *(const u32 *)(d + 0x00);
+        e->ptrCd = *(const u32 *)(d + 0x08);
+        e->nextLog = *(const u32 *)(d + 0x10);
+        e->driveLttr = d[0x14];
+        e->unitNum = d[0x15];
+        e->tsdFlags = *(const u16 *)(d + 0x16);
+        e->vrp = *(const u32 *)(d + 0x18);
+        e->dmdFlags = *(const u32 *)(d + 0x1C);
+        e->devFlags = *(const u32 *)(d + 0x20);
+        e->devType = d[0x40];
+        e->userDrvlet = *(const u16 *)(d + 0x48);
+        if (e->devFlags & DCB_DEV_PHYSICAL) {
+          e->partStartOrActualSec = *(const u32 *)(d + 0x54);
+          e->partTypeOrBus = d[0x74];
+          e->appSec = *(const u32 *)(d + 0xD3);
+          for (u32 i = 0; i < 8; i++) {
+            u8 ch = d[0xA6 + i];
+            e->portName[i] = (ch >= 32 && ch < 127) ? (char)ch : ' ';
+          }
+          u32 len = 8;
+          while (len > 0 && e->portName[len - 1] == ' ')
+            len--;
+          e->portName[len] = 0;
+        } else {
+          e->partStartOrActualSec = *(const u32 *)(d + 0x28);
+          e->partTypeOrBus = d[0x3D];
+          e->appSec = 0;
+          e->portName[0] = 0;
+        }
+      }
+    }
+    fu_copy((void *)p->outBuf, &g_dcbSnap, sizeof(g_dcbSnap));
+    if (p->bytesRetPtr)
+      *(u32 *)p->bytesRetPtr = sizeof(g_dcbSnap);
+    leave();
     return 0;
   }
   return 50; /* ERROR_NOT_SUPPORTED */

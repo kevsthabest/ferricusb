@@ -241,6 +241,8 @@ static void scsi_build_write10(u8 cdb[10], u32 lba, u16 blocks) {
 #define FERRIC_PDR_BRIDGE_MAGIC 0x44505546u /* "FUPD" */
 #define FERRIC_PDR_BRIDGE_VER   0x00020000u
 
+#define FERRIC_PDR_EXTRA_MAGIC  0x45583035u /* "EX05" */
+
 typedef int (*FerricSubmitAsyncFn)(void *sysCtx, void *iop, u32 lba, u32 count,
                                    void *buf, u32 isWrite, u32 isSG);
 
@@ -261,11 +263,26 @@ typedef struct {
   u32 reqCount;
   u32 dcbAddr;
   u32 attached;
+  /* Extended 0.3.5 telemetry (guarded by extraMagic; ABI-compatible with 0.3.1 .SYS) */
+  u32 extraMagic;
+  u32 aepMask;
+  u32 cfgCalldownRes;
+  u32 lastIorFunc;
+  u32 totalBlocks;
+  u32 origUserDrvlet;
 } FerricPdrBridge;
+
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(FerricPdrBridge, magic) == 0, "bridge magic");
+_Static_assert(__builtin_offsetof(FerricPdrBridge, version) == 4, "bridge version");
+_Static_assert(__builtin_offsetof(FerricPdrBridge, onAttach) == 8, "bridge onAttach");
+_Static_assert(__builtin_offsetof(FerricPdrBridge, onDetach) == 12, "bridge onDetach");
+_Static_assert(__builtin_offsetof(FerricPdrBridge, completeIop) == 16, "bridge completeIop");
+#endif
 
 /* Live Ring-0 telemetry populated by FERRICFS.VXD (at DDB_Reference_Data). */
 #define FERRIC_FS_DIAG_MAGIC 0x46534646u /* "FFSF" */
-#define FERRIC_FS_DIAG_VER   0x00010000u
+#define FERRIC_FS_DIAG_VER   0x00020000u
 
 typedef struct {
   u32 magic;
@@ -281,9 +298,19 @@ typedef struct {
   u32 lastPartOff;
   u32 lastMountRet;
   u32 lastFsType;
+  /* Extended 0.3.5 mount/IOR telemetry */
+  u32 ilbServiceRtn;
+  u32 volNewFails;
+  u32 lastVolNewErr;
+  u32 iosReadCalls;
+  u32 lastIorStatus;
+  u32 lastVrp;
+  u32 lastVrpDev;
+  u32 lastVrpMaxReq;
+  u32 lastVbrSig;
 } FerricFsDiag;
 
-/* Combined diagnostic snapshot returned by IOCTL_FERRICUSB_DIAG. */
+/* Combined diagnostic snapshot returned by \\.\FERRICFS IOCTL 1. */
 typedef struct {
   u32 sysBridgeAttached;
   u32 pdrFound;
@@ -299,7 +326,49 @@ typedef struct {
   u32 pdrDcbVrp;
   u32 fsFound;
   FerricFsDiag fs;
+  /* Extended 0.3.5 DCB and PDR telemetry */
+  u32 pdrLogDcb;
+  u32 pdrPhysPtrCd;
+  u32 pdrLogPtrCd;
+  u32 pdrPhysDevFlags;
+  u32 pdrLogDevFlags;
+  u32 pdrLogTsdFlags;
+  u32 pdrPhysUserDrvlet;
+  u32 pdrPhysAppSec;
+  u32 pdrAepMask;
+  u32 pdrCfgCalldownRes;
+  u32 pdrLastIorFunc;
+  u32 pdrTotalBlocks;
+  u32 pdrOrigUserDrvlet;
 } FerricDiag;
+
+/* Strictly read-only IOS DCB snapshot returned by \\.\FERRICFS IOCTL 2. */
+#define FERRIC_MAX_DCBS 24u
+
+typedef struct {
+  u32 addr;
+  u32 physDcb;
+  u32 nextLog;
+  u32 ptrCd;
+  u32 vrp;
+  u32 dmdFlags;
+  u32 devFlags;
+  u32 partStartOrActualSec;
+  u32 appSec;
+  u16 tsdFlags;
+  u16 userDrvlet;
+  u8 driveLttr;
+  u8 unitNum;
+  u8 devType;
+  u8 partTypeOrBus;
+  char portName[9];
+  u8 pad[3];
+} FerricDcbEntry;
+
+typedef struct {
+  u32 count;
+  FerricDcbEntry entries[FERRIC_MAX_DCBS];
+} FerricDcbList;
 
 /* Win9x IOS logical scatter-gather entry ({sector_count, linear_ptr}, 0-terminated). */
 typedef struct {
