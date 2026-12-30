@@ -247,6 +247,7 @@ static void pdr_update_geom(struct dcb *d, u32 sectors) {
 }
 
 static u32 g_ddbCreated;
+static u32 g_inqDone;
 extern FerricDrpBundle g_bundle;
 
 static void pdr_on_attach(u32 slot, void *sysCtx, u32 totalBlocks, u32 blockSize,
@@ -354,8 +355,8 @@ void pdr_aer(struct aep *a) {
     g_bundle.bridge.inqCount++;
     struct aep_dcb *ad = (struct aep_dcb *)a;
     struct dcb *d = (struct dcb *)ad->dcb;
-    if (!d || d->unit_on_ctl != 0 || d->scsi_target_id != 0 ||
-        d->scsi_lun != 0 || (g_slot.dcb && g_slot.dcb != d)) {
+    if (!d || g_inqDone || d->unit_on_ctl != 0 || d->scsi_target_id != 0 ||
+        d->scsi_lun != 0) {
       a->result = AEP_NO_MORE_DEVICES;
       return;
     }
@@ -375,17 +376,28 @@ void pdr_aer(struct aep *a) {
     pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : FERRIC_DUMMY_SECTORS);
     copy_pad(d->vendor_id, "FERRIC", 8);
     copy_pad(d->product_id, "USB MASS STORAGE", 16);
-    copy_pad(d->rev_level, "0.35", 4);
+    copy_pad(d->rev_level, "0.36", 4);
     copy_pad(d->port_name, "FERRICPD", 8);
-    g_slot.dcb = d;
-    g_bundle.bridge.dcbAddr = (u32)d;
+    /* IOS passes a temporary scratch DCB here and copies it into the permanent
+     * physical DCB handed to AEP_CONFIG_DCB; wait to bind g_slot.dcb there. */
+    g_inqDone = 1;
     a->result = AEP_SUCCESS;
     return;
   }
   case AEP_CONFIG_DCB: {
     g_bundle.bridge.cfgCount++;
     struct aep_dcb *ad = (struct aep_dcb *)a;
-    if (!g_slot.dcb || ad->dcb != (u32)g_slot.dcb) {
+    struct dcb *d = (struct dcb *)ad->dcb;
+    if (!d || (g_ddbCreated && a->ddb != g_ddbCreated) ||
+        !(d->device_flags & DCB_DEV_PHYSICAL)) {
+      a->result = AEP_FAILURE;
+      return;
+    }
+    if (g_slot.dcb == d) {
+      a->result = AEP_SUCCESS;
+      return;
+    }
+    if (g_slot.dcb) {
       a->result = AEP_FAILURE;
       return;
     }
@@ -399,7 +411,15 @@ void pdr_aer(struct aep *a) {
     ic.lgn = a->lgn;
     pdr_call1((void *)g_ilb.service_rtn, &ic);
     g_bundle.bridge.cfgCalldownRes = ic.hdr.result;
-    a->result = (ic.hdr.result == 0) ? AEP_SUCCESS : AEP_FAILURE;
+    if (ic.hdr.result == 0) {
+      g_slot.dcb = d;
+      g_bundle.bridge.dcbAddr = (u32)d;
+      if (g_slot.attached && g_slot.totalBlocks)
+        pdr_update_geom(d, g_slot.totalBlocks);
+      a->result = AEP_SUCCESS;
+    } else {
+      a->result = AEP_FAILURE;
+    }
     return;
   }
   case AEP_BOOT_COMPLETE:
@@ -465,11 +485,14 @@ void pdr_request(struct iop *p) {
     pdr_complete_iop(p, g_slot.attached ? IORS_SUCCESS : IORS_NO_MEDIA);
     return;
   }
-  if (fn == IOR_VERIFY || fn == IOR_LOAD_MEDIA || fn == IOR_EJECT_MEDIA ||
-      fn == IOR_LOCK_MEDIA || fn == IOR_UNLOCK_MEDIA ||
+  if (fn == IOR_LOCK_MEDIA || fn == IOR_UNLOCK_MEDIA ||
       fn == IOR_CLEAR_QUEUE || fn == IOR_DOS_RESET ||
       fn == IOR_SET_WRITE_STATUS ||
       fn == IOR_FLUSH_DRIVE || fn == IOR_FLUSH_DRIVE_AND_DISCARD) {
+    pdr_complete_iop(p, IORS_SUCCESS);
+    return;
+  }
+  if (fn == IOR_VERIFY || fn == IOR_LOAD_MEDIA || fn == IOR_EJECT_MEDIA) {
     pdr_complete_iop(p, g_slot.attached ? IORS_SUCCESS : IORS_NO_MEDIA);
     return;
   }

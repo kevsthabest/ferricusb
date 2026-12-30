@@ -97,6 +97,7 @@ _pdr_call1:
     push dword ptr [ebp+12]
     call dword ptr [ebp+8]
     add esp, 4
+    cld
     pop edi
     pop esi
     pop ebx
