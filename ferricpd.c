@@ -407,6 +407,12 @@ static void pdr_create_logical_vol(void) {
   g_bundle.bridge.cfgCalldownRes = 0x3000u | (lastRes & 0xFFFu);
 }
 
+static void pdr_async_complete_iop(void *iopPtr, u16 iorStatus) {
+  g_bundle.bridge.asyncCompletes++;
+  g_bundle.bridge.lastCompStatus = iorStatus;
+  pdr_complete_iop(iopPtr, iorStatus);
+}
+
 FerricDrpBundle g_bundle = {
     .drp = {
         .eyecatch = {'F', 'E', 'R', 'R', 'I', 'C', 'P', 'D'},
@@ -426,11 +432,12 @@ FerricDrpBundle g_bundle = {
         .version = FERRIC_PDR_BRIDGE_VER,
         .onAttach = pdr_on_attach,
         .onDetach = pdr_on_detach,
-        .completeIop = pdr_complete_iop,
+        .completeIop = pdr_async_complete_iop,
         .extraMagic = FERRIC_PDR_EXTRA_MAGIC,
         .cfgCalldownRes = 0xFFFFu,
         .lastIorFunc = 0xFFFFu,
         .origUserDrvlet = 0xFFFFFFFFu,
+        .lastCompStatus = 0xFFFFu,
     },
 };
 
@@ -498,7 +505,7 @@ void pdr_aer(struct aep *a) {
     pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : FERRIC_DUMMY_SECTORS);
     copy_pad(d->vendor_id, "FERRIC", 8);
     copy_pad(d->product_id, "USB MASS STORAGE", 16);
-    copy_pad(d->rev_level, "0.37", 4);
+    copy_pad(d->rev_level, "0.38", 4);
     copy_pad(d->port_name, "FERRICPD", 8);
     /* IOS passes a temporary scratch DCB here and copies it into the permanent
      * physical DCB handed to AEP_CONFIG_DCB; wait to bind g_slot.dcb there. */
@@ -588,6 +595,8 @@ void pdr_request(struct iop *p) {
     }
     u32 isWrite = (fn == IOR_WRITE) ? 1u : 0u;
     u32 isSG = (r->flags & IORF_SCATTER_GATHER) ? 1u : 0u;
+    g_bundle.bridge.asyncSubmits++;
+    g_bundle.bridge.lastReadFlags = r->flags;
     if (!g_slot.submitFn(g_slot.sysCtx, p, lba, cnt, (void *)r->buffer_ptr,
                          isWrite, isSG)) {
       pdr_complete_iop(p, IORS_NO_DEVICE);
@@ -603,18 +612,7 @@ void pdr_request(struct iop *p) {
     pdr_complete_iop(p, IORS_SUCCESS);
     return;
   }
-  if (fn == IOR_MEDIA_CHECK) {
-    if (!g_slot.attached) {
-      pdr_complete_iop(p, IORS_NO_MEDIA);
-    } else if (g_slot.mediaChanged) {
-      g_slot.mediaChanged = 0;
-      pdr_complete_iop(p, IORS_UNCERTAIN_MEDIA);
-    } else {
-      pdr_complete_iop(p, IORS_SUCCESS);
-    }
-    return;
-  }
-  if (fn == IOR_MEDIA_CHECK_RESET) {
+  if (fn == IOR_MEDIA_CHECK || fn == IOR_MEDIA_CHECK_RESET) {
     g_slot.mediaChanged = 0;
     pdr_complete_iop(p, g_slot.attached ? IORS_SUCCESS : IORS_NO_MEDIA);
     return;

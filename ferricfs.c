@@ -217,6 +217,7 @@ extern u32 __cdecl vx_get_ddb(const char *name8);
 extern u32 __cdecl vx_sem_create(void);
 extern void __cdecl vx_sem_wait(u32 sem);
 extern void __cdecl vx_sem_signal(u32 sem);
+extern u32 __cdecl vx_thread(void);
 extern void *__cdecl vx_heap_alloc(u32 size, u32 flags);
 extern void __cdecl vx_heap_free(void *p, u32 flags);
 extern void __cdecl vx_block(u32 id, u32 flags);
@@ -300,6 +301,8 @@ typedef struct {
 } FsSrch;
 
 static u32 g_sem = 0;
+static u32 g_semOwner = 0;
+static u32 g_semDepth = 0;
 static u8 *g_ioBuf = 0;    /* 4 KiB bounce buffer for IOS sector reads */
 static u8 *g_workBuf = 0;  /* 4 KiB work buffer for NTFS/exFAT engines */
 static FsVol *g_vols = 0;
@@ -332,13 +335,25 @@ static void *zalloc(u32 n) {
 }
 
 static void enter(void) {
-  if (g_sem)
-    vx_sem_wait(g_sem);
+  if (!g_sem)
+    return;
+  u32 t = vx_thread();
+  if (g_semDepth && g_semOwner == t) {
+    g_semDepth++;
+    return;
+  }
+  vx_sem_wait(g_sem);
+  g_semOwner = t;
+  g_semDepth = 1;
 }
 
 static void leave(void) {
-  if (g_sem)
+  if (!g_sem)
+    return;
+  if (g_semDepth && --g_semDepth == 0) {
+    g_semOwner = 0;
     vx_sem_signal(g_sem);
+  }
 }
 
 static int ret_ir(struct ioreq *ir, int e) {
@@ -1799,10 +1814,9 @@ u32 __cdecl ferricfs_w32_ioctl(struct dioc_params *p) {
     return 87; /* ERROR_INVALID_PARAMETER */
   if (p->ioctlCode == 0 || p->ioctlCode == 0xFFFFFFFFu)
     return 0; /* DIOC_OPEN / DIOC_CLOSEHANDLE */
-  if (p->ioctlCode == 1) { /* Read-only FSD + PDR Ring-0 telemetry snapshot */
+  if (p->ioctlCode == 1) { /* Read-only FSD + PDR Ring-0 telemetry snapshot (lock-free) */
     if (!p->outBuf || p->outLen < sizeof(FerricDiag))
       return 122; /* ERROR_INSUFFICIENT_BUFFER */
-    enter();
     fu_zero(&g_diagSnap, sizeof(g_diagSnap));
     g_diagSnap.fsFound = 1u;
     g_diagSnap.fs = g_fsdiag;
@@ -1829,6 +1843,10 @@ u32 __cdecl ferricfs_w32_ioctl(struct dioc_params *p) {
             g_diagSnap.pdrLastIorFunc = pb->lastIorFunc;
             g_diagSnap.pdrTotalBlocks = pb->totalBlocks;
             g_diagSnap.pdrOrigUserDrvlet = pb->origUserDrvlet;
+            g_diagSnap.pdrAsyncSubmits = pb->asyncSubmits;
+            g_diagSnap.pdrAsyncCompletes = pb->asyncCompletes;
+            g_diagSnap.pdrLastCompStatus = pb->lastCompStatus;
+            g_diagSnap.pdrLastReadFlags = pb->lastReadFlags;
           }
           if (pb->dcbAddr) {
             const u8 *dcb = (const u8 *)pb->dcbAddr;
@@ -1858,13 +1876,11 @@ u32 __cdecl ferricfs_w32_ioctl(struct dioc_params *p) {
     fu_copy((void *)p->outBuf, &g_diagSnap, sizeof(g_diagSnap));
     if (p->bytesRetPtr)
       *(u32 *)p->bytesRetPtr = sizeof(g_diagSnap);
-    leave();
     return 0;
   }
-  if (p->ioctlCode == 2) { /* Read-only IOS DCB list snapshot */
+  if (p->ioctlCode == 2) { /* Read-only IOS DCB list snapshot (lock-free) */
     if (!p->outBuf || p->outLen < sizeof(FerricDcbList))
       return 122; /* ERROR_INSUFFICIENT_BUFFER */
-    enter();
     fu_zero(&g_dcbSnap, sizeof(g_dcbSnap));
     if (g_ilb.service_rtn) {
       u32 cur = 0;
@@ -1915,7 +1931,6 @@ u32 __cdecl ferricfs_w32_ioctl(struct dioc_params *p) {
     fu_copy((void *)p->outBuf, &g_dcbSnap, sizeof(g_dcbSnap));
     if (p->bytesRetPtr)
       *(u32 *)p->bytesRetPtr = sizeof(g_dcbSnap);
-    leave();
     return 0;
   }
   return 50; /* ERROR_NOT_SUPPORTED */

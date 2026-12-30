@@ -60,13 +60,15 @@ void WINAPI start(void) {
   putsOut(buf);
 
   wsprintfA(buf,
-            "PDR: found=%lu reg=%lu AEP=%lu aepMask=0x%08lX init=%lu inq=%lu cfg=%lu cfgRes=0x%lX req=%lu lastIorFn=0x%lX att=%lu totBlk=%lu\r\n",
+            "PDR: found=%lu reg=%lu AEP=%lu aepMask=0x%08lX init=%lu inq=%lu cfg=%lu cfgRes=0x%lX req=%lu lastIorFn=0x%lX att=%lu totBlk=%lu sub=%lu cmp=%lu cStat=0x%lX rFl=0x%08lX\r\n",
             (unsigned long)g_d.pdrFound, (unsigned long)g_d.pdrRegResult,
             (unsigned long)g_d.pdrAepCount, (unsigned long)g_d.pdrAepMask,
             (unsigned long)g_d.pdrInitCount, (unsigned long)g_d.pdrInqCount,
             (unsigned long)g_d.pdrCfgCount, (unsigned long)g_d.pdrCfgCalldownRes,
             (unsigned long)g_d.pdrReqCount, (unsigned long)g_d.pdrLastIorFunc,
-            (unsigned long)g_d.pdrAttached, (unsigned long)g_d.pdrTotalBlocks);
+            (unsigned long)g_d.pdrAttached, (unsigned long)g_d.pdrTotalBlocks,
+            (unsigned long)g_d.pdrAsyncSubmits, (unsigned long)g_d.pdrAsyncCompletes,
+            (unsigned long)g_d.pdrLastCompStatus, (unsigned long)g_d.pdrLastReadFlags);
   putsOut(buf);
 
   char drvTag[12];

@@ -241,7 +241,7 @@ static void scsi_build_write10(u8 cdb[10], u32 lba, u16 blocks) {
 #define FERRIC_PDR_BRIDGE_MAGIC 0x44505546u /* "FUPD" */
 #define FERRIC_PDR_BRIDGE_VER   0x00020000u
 
-#define FERRIC_PDR_EXTRA_MAGIC  0x45583035u /* "EX05" */
+#define FERRIC_PDR_EXTRA_MAGIC  0x45583038u /* "EX08" */
 
 typedef int (*FerricSubmitAsyncFn)(void *sysCtx, void *iop, u32 lba, u32 count,
                                    void *buf, u32 isWrite, u32 isSG);
@@ -263,13 +263,17 @@ typedef struct {
   u32 reqCount;
   u32 dcbAddr;
   u32 attached;
-  /* Extended 0.3.5 telemetry (guarded by extraMagic; ABI-compatible with 0.3.1 .SYS) */
+  /* Extended 0.3.8 telemetry (guarded by extraMagic; ABI-compatible with 0.3.1 .SYS) */
   u32 extraMagic;
   u32 aepMask;
   u32 cfgCalldownRes;
   u32 lastIorFunc;
   u32 totalBlocks;
   u32 origUserDrvlet;
+  u32 asyncSubmits;
+  u32 asyncCompletes;
+  u32 lastCompStatus;
+  u32 lastReadFlags;
 } FerricPdrBridge;
 
 #if defined(__i386__)
@@ -326,7 +330,7 @@ typedef struct {
   u32 pdrDcbVrp;
   u32 fsFound;
   FerricFsDiag fs;
-  /* Extended 0.3.5 DCB and PDR telemetry */
+  /* Extended 0.3.5+ DCB and PDR telemetry */
   u32 pdrLogDcb;
   u32 pdrPhysPtrCd;
   u32 pdrLogPtrCd;
@@ -340,6 +344,10 @@ typedef struct {
   u32 pdrLastIorFunc;
   u32 pdrTotalBlocks;
   u32 pdrOrigUserDrvlet;
+  u32 pdrAsyncSubmits;
+  u32 pdrAsyncCompletes;
+  u32 pdrLastCompStatus;
+  u32 pdrLastReadFlags;
 } FerricDiag;
 
 /* Strictly read-only IOS DCB snapshot returned by \\.\FERRICFS IOCTL 2. */

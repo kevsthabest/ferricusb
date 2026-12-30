@@ -15,6 +15,7 @@
 .equ SVC_LinPageLock,           0x00010063
 .equ SVC_LinPageUnLock,         0x00010064
 .equ SVC_BlockOnID,             0x000100FA
+.equ SVC_Get_Cur_Thread,        0x00010108
 .equ SVC_SignalID,              0x00010127
 
 /* IFSMGR service ordinals */
@@ -261,6 +262,15 @@ _vx_sem_signal:
     pop edi
     pop esi
     pop ebx
+    ret
+
+.globl _vx_thread
+_vx_thread:
+    push edi
+    int 0x20
+    .long SVC_Get_Cur_Thread
+    mov eax, edi
+    pop edi
     ret
 
 .globl _vx_map_flat
