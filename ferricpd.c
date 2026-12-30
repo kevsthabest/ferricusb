@@ -30,6 +30,23 @@ struct isp_ddb_create {
   u32 ptr;
   u8 flags, pad;
 };
+struct isp_dcb_create {
+  struct isp hdr;
+  u16 size;
+  u32 ptr;
+  u8 pad[2];
+};
+struct isp_dcb_associate {
+  struct isp hdr;
+  u32 dcb;
+  u8 drive;
+  u8 flags;
+  u8 pad[2];
+};
+struct isp_dcb_destroy {
+  struct isp hdr;
+  u32 dcb;
+};
 struct isp_calldown {
   struct isp hdr;
   u32 dcb, req, ddb;
@@ -128,6 +145,9 @@ typedef struct {
 #pragma pack(pop)
 
 _Static_assert(sizeof(struct drp) == 56, "DRP must be 56 bytes");
+_Static_assert(sizeof(struct isp_dcb_create) == 12, "ISP_dcb_create must be 12 bytes");
+_Static_assert(sizeof(struct isp_dcb_associate) == 12, "ISP_dcb_associate must be 12 bytes");
+_Static_assert(sizeof(struct isp_dcb_destroy) == 8, "ISP_dcb_destroy must be 8 bytes");
 _Static_assert(__builtin_offsetof(struct dcb, next_logical_dcb) == 0x10, "DCB next_logical_dcb offset");
 _Static_assert(__builtin_offsetof(struct dcb, drive_lttr_equiv) == 0x14, "DCB drive_lttr_equiv offset");
 _Static_assert(__builtin_offsetof(struct dcb, vrp_ptr) == 0x18, "DCB vrp_ptr offset");
@@ -146,6 +166,11 @@ _Static_assert(__builtin_offsetof(struct dcb, apparent_blk_size) == 0xDB, "DCB a
 #define AEP_DEVICE_INQUIRY       6
 #define AEP_SYSTEM_SHUTDOWN      14
 #define AEP_UNINITIALIZE         15
+#define AEP_DCB_LOCK             16
+#define AEP_MOUNT_NOTIFY         17
+#define AEP_CREATE_VRP           18
+#define AEP_DESTROY_VRP          19
+#define AEP_REFRESH_DRIVE        20
 #define AEP_PEND_UNCONFIG_DCB    21
 #define AEP_SYSTEM_REBOOT        26
 #define AEP_SUCCESS              0
@@ -153,7 +178,10 @@ _Static_assert(__builtin_offsetof(struct dcb, apparent_blk_size) == 0xDB, "DCB a
 #define AEP_NO_MORE_DEVICES      2
 
 #define ISP_CREATE_DDB        0
+#define ISP_CREATE_DCB        1
 #define ISP_INSERT_CALLDOWN   5
+#define ISP_ASSOCIATE_DCB     6
+#define ISP_DESTROY_DCB       10
 
 #define DRP_MISC_PD           (1u << 0x13)
 #define DRP_IF_STD            0xFF
@@ -162,13 +190,17 @@ _Static_assert(__builtin_offsetof(struct dcb, apparent_blk_size) == 0xDB, "DCB a
 
 #define DCB_type_disk         0
 #define DCB_BUS_ESDI          0
+#define DCB_SIG_VALID         0x4342u /* 'BC' */
 #define DCB_DEV_WRITEABLE     0x02u
 #define DCB_DEV_REMOVABLE     0x04u
+#define DCB_DEV_LOGICAL       0x4000u
 #define DCB_DEV_PHYSICAL      0x8000u
+#define DCB_DEV_INVALID_GEOM  0x00080000u
 #define DCB_dmd_physical      0x08u
 #define DCB_dmd_prot_mode     0x00100000u
 
 #define FERRIC_DUMMY_SECTORS      131072u /* 64 MiB dummy geometry before USB attach (avoid 2880 floppy size) */
+#define FERRIC_DCB_ALLOC_SIZE     0x150u  /* Full DCB_disk + DCB_BLOCKDEV size */
 #define DCB_TSD_INVALID_PARTITION 0x0001u
 
 #define IOR_READ              0
@@ -248,6 +280,8 @@ static void pdr_update_geom(struct dcb *d, u32 sectors) {
 
 static u32 g_ddbCreated;
 static u32 g_inqDone;
+static struct dcb *g_logDcb;
+static u8 g_aepLgn;
 extern FerricDrpBundle g_bundle;
 
 static void pdr_on_attach(u32 slot, void *sysCtx, u32 totalBlocks, u32 blockSize,
@@ -261,12 +295,18 @@ static void pdr_on_attach(u32 slot, void *sysCtx, u32 totalBlocks, u32 blockSize
   g_slot.submitFn = submitFn;
   g_slot.totalBlocks = totalBlocks;
   g_slot.blockSize = blockSize;
-  pdr_update_geom(g_slot.dcb, totalBlocks);
-  if (g_slot.dcb && g_slot.dcb->next_logical_dcb) {
-    /* Logical DCB is DCB_COMMON only (80 bytes); never write past 0x4F. */
+  if (g_slot.dcb) {
+    pdr_update_geom(g_slot.dcb, totalBlocks);
+    g_slot.dcb->device_flags &= ~DCB_DEV_INVALID_GEOM;
+  }
+  if (g_logDcb) {
+    pdr_update_geom(g_logDcb, totalBlocks);
+    g_logDcb->tsd_flags &= (u16)~DCB_TSD_INVALID_PARTITION;
+  } else if (g_slot.dcb && g_slot.dcb->next_logical_dcb) {
+    /* Unknown TSD logical DCB may be DCB_COMMON only (80 B); stay within 0x4F. */
     u8 *ld = (u8 *)g_slot.dcb->next_logical_dcb;
     *(u16 *)(ld + 0x16) &= (u16)~DCB_TSD_INVALID_PARTITION;
-    ld[0x3C] = 9; /* apparent_blk_shift = log2(512) */
+    ld[0x3C] = 9;
   }
   g_slot.mediaChanged = 1;
   g_slot.attached = 1;
@@ -284,6 +324,87 @@ static void pdr_on_detach(u32 slot, void *sysCtx) {
   g_slot.totalBlocks = 0;
   g_bundle.bridge.totalBlocks = 0;
   g_bundle.bridge.attached = 0;
+}
+
+/* DISKTSD does not create a logical DCB for standalone IOSUBSYS port drivers
+ * without a PnP disk devnode. Create one whole-disk removable logical DCB and
+ * associate it with the first free drive letter from E: (4) upward so IFSMGR
+ * and FERRICFS receive a live VRP. */
+static void pdr_create_logical_vol(void) {
+  if (!g_slot.dcb || g_slot.dcb->next_logical_dcb || g_logDcb ||
+      !g_ddbCreated || !g_ilb.service_rtn)
+    return;
+
+  struct isp_dcb_create dc;
+  fu_zero(&dc, sizeof(dc));
+  dc.hdr.func = ISP_CREATE_DCB;
+  dc.size = FERRIC_DCB_ALLOC_SIZE;
+  pdr_call1((void *)g_ilb.service_rtn, &dc);
+  if (dc.hdr.result != 0 || !dc.ptr) {
+    g_bundle.bridge.cfgCalldownRes = 0x1000u | (dc.hdr.result & 0xFFFu);
+    return;
+  }
+
+  struct dcb *ld = (struct dcb *)dc.ptr;
+  ld->physical_dcb = (u32)g_slot.dcb;
+  g_slot.dcb->next_logical_dcb = (u32)ld;
+
+  /* Give the logical DCB its own calldown node (never alias physical ptr_cd). */
+  struct isp_calldown ic;
+  fu_zero(&ic, sizeof(ic));
+  ic.hdr.func = ISP_INSERT_CALLDOWN;
+  ic.dcb = (u32)ld;
+  ic.req = (u32)&thk_request;
+  ic.ddb = g_ddbCreated;
+  ic.flags = DCB_dmd_prot_mode;
+  ic.lgn = g_aepLgn;
+  pdr_call1((void *)g_ilb.service_rtn, &ic);
+  if (ic.hdr.result != 0) {
+    g_slot.dcb->next_logical_dcb = 0;
+    struct isp_dcb_destroy dd;
+    fu_zero(&dd, sizeof(dd));
+    dd.hdr.func = ISP_DESTROY_DCB;
+    dd.dcb = (u32)ld;
+    pdr_call1((void *)g_ilb.service_rtn, &dd);
+    g_bundle.bridge.cfgCalldownRes = 0x2000u | (ic.hdr.result & 0xFFFu);
+    return;
+  }
+
+  ld->dmd_flags = DCB_dmd_prot_mode;
+  ld->device_flags = DCB_DEV_LOGICAL | DCB_DEV_WRITEABLE | DCB_DEV_REMOVABLE;
+  ld->partition_start = 0;
+  ld->apparent_blk_shift = 9;
+  ld->sig = DCB_SIG_VALID;
+  ld->device_type = DCB_type_disk;
+  ld->user_drvlet = 0xFFFFu;
+  ld->max_xfer_len = 65536;
+  ld->max_sg_elements = 16;
+  pdr_update_geom(ld, g_slot.attached ? g_slot.totalBlocks : FERRIC_DUMMY_SECTORS);
+
+  u16 lastRes = 0xFFFFu;
+  for (u8 drv = 4; drv < 26; drv++) {
+    struct isp_dcb_associate ia;
+    fu_zero(&ia, sizeof(ia));
+    ia.hdr.func = ISP_ASSOCIATE_DCB;
+    ia.dcb = (u32)ld;
+    ia.drive = drv;
+    ia.flags = 0;
+    pdr_call1((void *)g_ilb.service_rtn, &ia);
+    lastRes = ia.hdr.result;
+    if (lastRes == 0) {
+      g_logDcb = ld;
+      g_slot.dcb->device_flags &= ~DCB_DEV_INVALID_GEOM;
+      return;
+    }
+  }
+
+  g_slot.dcb->next_logical_dcb = 0;
+  struct isp_dcb_destroy dd;
+  fu_zero(&dd, sizeof(dd));
+  dd.hdr.func = ISP_DESTROY_DCB;
+  dd.dcb = (u32)ld;
+  pdr_call1((void *)g_ilb.service_rtn, &dd);
+  g_bundle.bridge.cfgCalldownRes = 0x3000u | (lastRes & 0xFFFu);
 }
 
 FerricDrpBundle g_bundle = {
@@ -328,6 +449,7 @@ void pdr_aer(struct aep *a) {
   switch (a->func) {
   case AEP_INITIALIZE: {
     g_bundle.bridge.initCount++;
+    g_aepLgn = a->lgn;
     /* IOS loops asking for additional adapters until we return AEP_FAILURE. */
     if (g_ddbCreated) {
       a->result = AEP_FAILURE;
@@ -376,7 +498,7 @@ void pdr_aer(struct aep *a) {
     pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : FERRIC_DUMMY_SECTORS);
     copy_pad(d->vendor_id, "FERRIC", 8);
     copy_pad(d->product_id, "USB MASS STORAGE", 16);
-    copy_pad(d->rev_level, "0.36", 4);
+    copy_pad(d->rev_level, "0.37", 4);
     copy_pad(d->port_name, "FERRICPD", 8);
     /* IOS passes a temporary scratch DCB here and copies it into the permanent
      * physical DCB handed to AEP_CONFIG_DCB; wait to bind g_slot.dcb there. */
@@ -386,6 +508,7 @@ void pdr_aer(struct aep *a) {
   }
   case AEP_CONFIG_DCB: {
     g_bundle.bridge.cfgCount++;
+    g_aepLgn = a->lgn;
     struct aep_dcb *ad = (struct aep_dcb *)a;
     struct dcb *d = (struct dcb *)ad->dcb;
     if (!d || (g_ddbCreated && a->ddb != g_ddbCreated) ||
@@ -423,6 +546,14 @@ void pdr_aer(struct aep *a) {
     return;
   }
   case AEP_BOOT_COMPLETE:
+    pdr_create_logical_vol();
+    a->result = AEP_SUCCESS;
+    return;
+  case AEP_DCB_LOCK:
+  case AEP_MOUNT_NOTIFY:
+  case AEP_CREATE_VRP:
+  case AEP_DESTROY_VRP:
+  case AEP_REFRESH_DRIVE:
   case AEP_UNCONFIG_DCB:
   case AEP_PEND_UNCONFIG_DCB:
   case AEP_UNINITIALIZE:
@@ -464,8 +595,11 @@ void pdr_request(struct iop *p) {
     return;
   }
   if (fn == IOR_COMPUTE_GEOM) {
+    u32 secs = g_slot.attached ? g_slot.totalBlocks : FERRIC_DUMMY_SECTORS;
     struct dcb *d = (struct dcb *)p->physical_dcb;
-    pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : FERRIC_DUMMY_SECTORS);
+    pdr_update_geom(d, secs);
+    if (g_logDcb)
+      pdr_update_geom(g_logDcb, secs);
     pdr_complete_iop(p, IORS_SUCCESS);
     return;
   }
