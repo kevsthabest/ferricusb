@@ -45,14 +45,20 @@ void WINAPI start(void) {
             (unsigned long)d.fs.lastPartOff, (unsigned long)d.fs.lastMountRet,
             (unsigned long)d.fs.lastFsType);
   putsOut(buf);
+  char drvTag[12];
+  if (d.pdrDcbDriveLttr < 26u) {
+    wsprintfA(drvTag, " (%c:)", (char)('A' + d.pdrDcbDriveLttr));
+  } else {
+    wsprintfA(drvTag, " (none)");
+  }
   wsprintfA(buf,
-            "PDR: found=%lu reg=%lu AEP=%lu init=%lu inq=%lu cfg=%lu req=%lu att=%lu dcb=0x%08lX drv=%lu vrp=0x%08lX\r\n",
+            "PDR: found=%lu reg=%lu AEP=%lu init=%lu inq=%lu cfg=%lu req=%lu att=%lu dcb=0x%08lX drv=%lu%s vrp=0x%08lX\r\n",
             (unsigned long)d.pdrFound, (unsigned long)d.pdrRegResult,
             (unsigned long)d.pdrAepCount, (unsigned long)d.pdrInitCount,
             (unsigned long)d.pdrInqCount, (unsigned long)d.pdrCfgCount,
             (unsigned long)d.pdrReqCount, (unsigned long)d.pdrAttached,
             (unsigned long)d.pdrDcbAddr, (unsigned long)d.pdrDcbDriveLttr,
-            (unsigned long)d.pdrDcbVrp);
+            drvTag, (unsigned long)d.pdrDcbVrp);
   putsOut(buf);
   ExitProcess(0);
 }

@@ -6,8 +6,12 @@ SECTIONS {
     *(.rdata*)
     *(.rodata*)
     *(.data*)
+    . = ALIGN(16);
+    __bss_begin = .;
     *(.bss*)
     *(COMMON)
+    . = ALIGN(16);
+    __bss_end = .;
   }
   /DISCARD/ : {
     *(.eh_frame*)

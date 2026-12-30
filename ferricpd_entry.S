@@ -8,7 +8,7 @@ _FERRICPD_DDB:
     .long 0                     /* +0x00 DDB_Next */
     .word 0x0400                /* +0x04 DDB_SDK_Version (Win95/98) */
     .word 0                     /* +0x06 DDB_Req_Device_Number (undefined) */
-    .byte 0, 2                  /* +0x08 DDB_Dev_Major_Version, Minor */
+    .byte 0, 4                  /* +0x08 DDB_Dev_Major_Version, Minor */
     .word 0                     /* +0x0A DDB_Flags */
     .ascii "FERRICPD"           /* +0x0C DDB_Name (8 bytes) */
     .long 0x80000000            /* +0x14 DDB_Init_Order (undefined) */
@@ -101,4 +101,20 @@ _pdr_call1:
     pop esi
     pop ebx
     pop ebp
+    ret
+
+.globl _pdr_zero_bss
+_pdr_zero_bss:
+    push edi
+    push ecx
+    push eax
+    mov edi, offset __bss_begin
+    mov ecx, offset __bss_end
+    sub ecx, edi
+    xor eax, eax
+    cld
+    rep stosb
+    pop eax
+    pop ecx
+    pop edi
     ret

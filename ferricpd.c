@@ -122,17 +122,25 @@ typedef struct {
 #pragma pack(pop)
 
 _Static_assert(sizeof(struct drp) == 56, "DRP must be 56 bytes");
+_Static_assert(__builtin_offsetof(struct dcb, next_logical_dcb) == 0x10, "DCB next_logical_dcb offset");
+_Static_assert(__builtin_offsetof(struct dcb, drive_lttr_equiv) == 0x14, "DCB drive_lttr_equiv offset");
+_Static_assert(__builtin_offsetof(struct dcb, vrp_ptr) == 0x18, "DCB vrp_ptr offset");
+_Static_assert(__builtin_offsetof(struct dcb, unit_on_ctl) == 0xBA, "DCB unit_on_ctl offset");
 
-#define AEP_INITIALIZE        0
-#define AEP_BOOT_COMPLETE     2
-#define AEP_CONFIG_DCB        3
-#define AEP_UNCONFIG_DCB      4
-#define AEP_DEVICE_INQUIRY    6
-#define AEP_UNINITIALIZE      15
-#define AEP_PEND_UNCONFIG_DCB 21
-#define AEP_SUCCESS           0
-#define AEP_FAILURE           0xFFFF
-#define AEP_NO_MORE_DEVICES   2
+#define AEP_INITIALIZE           0
+#define AEP_SYSTEM_CRIT_SHUTDOWN 1
+#define AEP_BOOT_COMPLETE        2
+#define AEP_CONFIG_DCB           3
+#define AEP_UNCONFIG_DCB         4
+#define AEP_IOP_TIMEOUT          5
+#define AEP_DEVICE_INQUIRY       6
+#define AEP_SYSTEM_SHUTDOWN      14
+#define AEP_UNINITIALIZE         15
+#define AEP_PEND_UNCONFIG_DCB    21
+#define AEP_SYSTEM_REBOOT        26
+#define AEP_SUCCESS              0
+#define AEP_FAILURE              0xFFFF
+#define AEP_NO_MORE_DEVICES      2
 
 #define ISP_CREATE_DDB        0
 #define ISP_INSERT_CALLDOWN   5
@@ -169,9 +177,11 @@ _Static_assert(sizeof(struct drp) == 56, "DRP must be 56 bytes");
 #define IORS_INVALID_COMMAND  0x16
 #define IORS_NO_DEVICE        0x17
 #define IORS_NO_MEDIA         0x18
+#define IORS_UNCERTAIN_MEDIA  0x19
 
 extern u32 ios_register(void *drp);
 extern void pdr_call1(void *fn, void *arg);
+extern void pdr_zero_bss(void);
 extern void thk_aer(void);
 extern void thk_request(void);
 
@@ -184,6 +194,7 @@ typedef struct {
   u32 totalBlocks;
   u32 blockSize;
   volatile u32 attached;
+  volatile u32 mediaChanged;
 } PdrSlot;
 
 static PdrSlot g_slot;
@@ -225,6 +236,7 @@ static void pdr_on_attach(u32 slot, void *sysCtx, u32 totalBlocks, u32 blockSize
   g_slot.totalBlocks = totalBlocks;
   g_slot.blockSize = blockSize;
   pdr_update_geom(g_slot.dcb, totalBlocks);
+  g_slot.mediaChanged = 1;
   g_slot.attached = 1;
   g_bundle.bridge.attached = 1;
 }
@@ -233,6 +245,7 @@ static void pdr_on_detach(u32 slot, void *sysCtx) {
   if (slot != 0 || g_slot.sysCtx != sysCtx)
     return;
   g_slot.attached = 0;
+  g_slot.mediaChanged = 1;
   g_slot.submitFn = 0;
   g_slot.sysCtx = 0;
   g_slot.totalBlocks = 0;
@@ -241,7 +254,7 @@ static void pdr_on_detach(u32 slot, void *sysCtx) {
 
 FerricDrpBundle g_bundle = {
     .drp = {
-        .eyecatch = {'X', 'X', 'X', 'X', 'X', 'X', 'X', 'X'},
+        .eyecatch = {'F', 'E', 'R', 'R', 'I', 'C', 'P', 'D'},
         .lgn = DRP_MISC_PD,
         .aer = (u32)&thk_aer,
         .ilb = (u32)&g_ilb,
@@ -301,20 +314,24 @@ void pdr_aer(struct aep *a) {
     g_bundle.bridge.inqCount++;
     struct aep_dcb *ad = (struct aep_dcb *)a;
     struct dcb *d = (struct dcb *)ad->dcb;
-    if (!d || d->scsi_target_id != 0 || d->scsi_lun != 0) {
+    if (!d || d->unit_on_ctl != 0 || d->scsi_target_id != 0 ||
+        d->scsi_lun != 0 || (g_slot.dcb && g_slot.dcb != d)) {
       a->result = AEP_NO_MORE_DEVICES;
       return;
     }
     d->device_type = DCB_type_disk;
     d->bus_type = DCB_BUS_ESDI;
+    d->scsi_target_id = d->unit_on_ctl;
     d->device_flags |= DCB_DEV_REMOVABLE | DCB_DEV_WRITEABLE | DCB_DEV_PHYSICAL;
     d->dmd_flags |= DCB_dmd_physical | DCB_dmd_prot_mode;
+    d->inquiry_flags[0] = 0;
+    d->inquiry_flags[1] = 0x80; /* SCSI RMB removable media bit */
     d->max_xfer_len = 65536;
     d->max_sg_elements = 16;
     pdr_update_geom(d, g_slot.attached ? g_slot.totalBlocks : 2880);
     copy_pad(d->vendor_id, "FERRIC", 8);
     copy_pad(d->product_id, "USB MASS STORAGE", 16);
-    copy_pad(d->rev_level, "0.32", 4);
+    copy_pad(d->rev_level, "0.34", 4);
     copy_pad(d->port_name, "FERRICPD", 8);
     g_slot.dcb = d;
     g_bundle.bridge.dcbAddr = (u32)d;
@@ -324,6 +341,10 @@ void pdr_aer(struct aep *a) {
   case AEP_CONFIG_DCB: {
     g_bundle.bridge.cfgCount++;
     struct aep_dcb *ad = (struct aep_dcb *)a;
+    if (!g_slot.dcb || ad->dcb != (u32)g_slot.dcb) {
+      a->result = AEP_FAILURE;
+      return;
+    }
     struct isp_calldown ic;
     fu_zero(&ic, sizeof(ic));
     ic.hdr.func = ISP_INSERT_CALLDOWN;
@@ -340,6 +361,10 @@ void pdr_aer(struct aep *a) {
   case AEP_UNCONFIG_DCB:
   case AEP_PEND_UNCONFIG_DCB:
   case AEP_UNINITIALIZE:
+  case AEP_SYSTEM_CRIT_SHUTDOWN:
+  case AEP_SYSTEM_SHUTDOWN:
+  case AEP_SYSTEM_REBOOT:
+  case AEP_IOP_TIMEOUT:
     a->result = AEP_SUCCESS;
     return;
   default:
@@ -378,8 +403,23 @@ void pdr_request(struct iop *p) {
     pdr_complete_iop(p, IORS_SUCCESS);
     return;
   }
-  if (fn == IOR_MEDIA_CHECK || fn == IOR_MEDIA_CHECK_RESET ||
-      fn == IOR_VERIFY || fn == IOR_LOAD_MEDIA || fn == IOR_EJECT_MEDIA ||
+  if (fn == IOR_MEDIA_CHECK) {
+    if (!g_slot.attached) {
+      pdr_complete_iop(p, IORS_NO_MEDIA);
+    } else if (g_slot.mediaChanged) {
+      g_slot.mediaChanged = 0;
+      pdr_complete_iop(p, IORS_UNCERTAIN_MEDIA);
+    } else {
+      pdr_complete_iop(p, IORS_SUCCESS);
+    }
+    return;
+  }
+  if (fn == IOR_MEDIA_CHECK_RESET) {
+    g_slot.mediaChanged = 0;
+    pdr_complete_iop(p, g_slot.attached ? IORS_SUCCESS : IORS_NO_MEDIA);
+    return;
+  }
+  if (fn == IOR_VERIFY || fn == IOR_LOAD_MEDIA || fn == IOR_EJECT_MEDIA ||
       fn == IOR_LOCK_MEDIA || fn == IOR_UNLOCK_MEDIA ||
       fn == IOR_FLUSH_DRIVE || fn == IOR_FLUSH_DRIVE_AND_DISCARD) {
     pdr_complete_iop(p, g_slot.attached ? IORS_SUCCESS : IORS_NO_MEDIA);
@@ -388,17 +428,24 @@ void pdr_request(struct iop *p) {
   pdr_complete_iop(p, IORS_INVALID_COMMAND);
 }
 
-static int g_registered;
+/* Initialized in .data (survives repeated VXDLDR dynamic init calls before BSS zeroing). */
+#define STATE_NEW 0x4E455731u
+#define STATE_REG 0x52454731u
+static u32 g_regState = STATE_NEW;
 
 u32 pdr_control(u32 msg, u32 ebx, u32 edx) {
   (void)ebx;
   (void)edx;
   /* Sys_Dynamic_Device_Init (0x1B) or Device_Init (0x01) */
-  if ((msg == 0x1B || msg == 0x01) && !g_registered) {
+  if (msg == 0x1B || msg == 0x01) {
+    if (g_regState == STATE_REG)
+      return 0;
+    pdr_zero_bss();
+    g_bundle.drp.reg_result = 0;
     ios_register(&g_bundle.drp);
     g_bundle.bridge.regResult = g_bundle.drp.reg_result;
     if (g_bundle.drp.reg_result == DRP_REMAIN_RESIDENT) {
-      g_registered = 1;
+      g_regState = STATE_REG;
       return 0; /* carry clear = success */
     }
     return 1; /* carry set = fail */

@@ -1785,8 +1785,10 @@ u32 __cdecl ferricfs_w32_ioctl(struct dioc_params *p) {
           diag.pdrAttached = pb->attached;
           if (pb->dcbAddr) {
             const u8 *dcb = (const u8 *)pb->dcbAddr;
-            diag.pdrDcbDriveLttr = dcb[20];
-            diag.pdrDcbVrp = *(const u32 *)(dcb + 24);
+            u32 logDcb = *(const u32 *)(dcb + 16);
+            const u8 *ld = logDcb ? (const u8 *)logDcb : dcb;
+            diag.pdrDcbDriveLttr = ld[20];
+            diag.pdrDcbVrp = *(const u32 *)(ld + 24);
           }
         }
       }

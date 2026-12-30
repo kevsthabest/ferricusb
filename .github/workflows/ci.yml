@@ -19,7 +19,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-mingw-w64-i686
 
-      - name: Build Win98 binaries (FERRICUS.SYS, FERRICUS.PDR, USBTEST.EXE)
+      - name: Build Win98 binaries (FERRICUS.SYS, FERRICPD.VXD, FERRICFS.VXD, CLI tools)
         run: bash build.sh
 
       - name: Run host ASan/UBSan protocol & exFAT unit tests
@@ -51,13 +51,13 @@ jobs:
               dis = subprocess.check_output(['i686-w64-mingw32-objdump', '-d', path], text=True)
               assert not re.findall(r'\b(cmov\w+|xmm\d+|movaps|movups|pxor|pand|por|movdqu|movdqa)\b', dis)
 
-          d = open('FERRICUS.PDR', 'rb').read()
+          d = open('FERRICPD.VXD', 'rb').read()
           le = struct.unpack_from('<I', d, 0x3C)[0]
           assert d[le:le+2] == b'LE'
           datapg = struct.unpack_from('<I', d, le + 0x80)[0]
           raw = d[datapg:]
           ddb_ref = struct.unpack_from('<I', raw, 0x2C)[0]
-          assert raw[ddb_ref:ddb_ref+8] == b'XXXXXXXX'
+          assert raw[ddb_ref:ddb_ref+8] == b'FERRICPD'
           assert struct.unpack_from('<I', raw, ddb_ref + 56)[0] == 0x44505546
           dis_pdr = subprocess.check_output(['i686-w64-mingw32-objdump', '-d', 'ferricpd.pe'], text=True)
           assert not re.findall(r'\b(cmov\w+|xmm\d+|movaps|movups|pxor|pand|por|movdqu|movdqa)\b', dis_pdr)
@@ -83,7 +83,7 @@ jobs:
 
       - name: Package FerricUSB artifact
         run: |
-          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICUS.PDR FERRICFS.VXD FERRICUS.INF USBTEST.EXE FEXFAT.EXE FNTFS.EXE FSDIAG.EXE README.md
+          zip -j FerricUSB-ci.zip FERRICUS.SYS FERRICPD.VXD FERRICFS.VXD FERRICUS.INF USBTEST.EXE FEXFAT.EXE FNTFS.EXE FSDIAG.EXE README.md
 
       - name: Upload FerricUSB artifact
         uses: actions/upload-artifact@v4

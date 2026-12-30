@@ -3,7 +3,7 @@ Signature="$CHICAGO$"
 Class=USB
 ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
 Provider=%Mfg%
-DriverVer=12/26/2026,0.2.0.0
+DriverVer=12/30/2026,0.3.4.0
 
 [DestinationDirs]
 FerricUsb.SysCopy=10,System32\Drivers
@@ -27,14 +27,14 @@ HKR,,NTMPDriver,,FERRICUS.SYS
 FERRICUS.SYS
 
 [FerricUsb.PdrCopy]
-FERRICUS.PDR
+FERRICPD.VXD
 
 [SourceDisksNames]
-1="FerricUSB 0.2.0 Driver Disk",,,
+1="FerricUSB 0.3.4 Driver Disk",,,
 
 [SourceDisksFiles]
 FERRICUS.SYS=1
-FERRICUS.PDR=1
+FERRICPD.VXD=1
 
 [Strings]
 Mfg="FerricUSB"

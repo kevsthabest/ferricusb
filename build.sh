@@ -7,7 +7,7 @@ i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra \
   -Wl,--image-base,0x10000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 \
   -s ferricus.c -lntoskrnl -o FERRICUS.SYS
 
-# 2. Build FERRICUS.PDR (Win98 SE IOS Port Driver LE VxD)
+# 2. Build FERRICPD.VXD (Win98 SE IOS Port Driver LE VxD)
 i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra \
   -fno-stack-protector -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
   -nostdlib -c ferricpd_entry.S -o ferricpd_entry.o
@@ -18,7 +18,7 @@ i686-w64-mingw32-gcc -nostdlib -shared -T ferricpd.ld \
   -Wl,--entry,_ferr_control -Wl,--image-base,0x10000 \
   -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 \
   ferricpd_entry.o ferricpd.o -o ferricpd.pe
-python3 pe2vxd.py ferricpd.pe FERRICUS.PDR FERRICPD
+python3 pe2vxd.py ferricpd.pe FERRICPD.VXD FERRICPD
 
 # 2b. Build FERRICFS.VXD (Win98 SE static IFSMGR RO FSD for NTFS + exFAT)
 i686-w64-mingw32-gcc -march=pentium -Os -Wall -Wextra -Wno-unused-function \
